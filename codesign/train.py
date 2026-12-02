@@ -54,6 +54,7 @@ class TrainConfig:
     shared_updates: int = 6
     shared_episodes: int = 56
     pretrain_updates: int = 30
+    pretrained: str = ""  # controller weights to start from instead of pre-training
     k_std: float = 0.5  # fitness = mean - k_std * std - part_cost * parts
     part_cost: float = 2.0
     mix_candidates: float = 0.5
@@ -213,11 +214,14 @@ def train(cfg: TrainConfig) -> dict:
         return float(scores.mean()), stats
 
     try:
-        for u in range(cfg.pretrain_updates):
+        if cfg.pretrained:
+            controller.load_state_dict(torch.load(cfg.pretrained))
+        for u in range(0 if cfg.pretrained else cfg.pretrain_updates):
             mean, stats = shared_update([random_design(rng) for _ in range(cfg.shared_episodes)])
             if u % 5 == 0 or u == cfg.pretrain_updates - 1:
                 print(f"pretrain {u:3d}  train score {mean:7.1f}  kl {stats['kl']:.3f}  "
                       f"{time.time() - t_start:6.0f}s", flush=True)
+        torch.save(controller.state_dict(), out / "pretrained.pt")
 
         for it in range(cfg.n_outer):
             t0 = time.time()
