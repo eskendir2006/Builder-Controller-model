@@ -1,0 +1,101 @@
+# 2D Morphology and Control Co-Design: revised design
+
+This revises `../2D Morphology and Control Co-Design RL Architecture.pdf`. The
+two-level idea is kept: a **Builder** policy assembles a robot part by part, and
+a **Controller** policy drives it in a 2D physics simulation. What changed is how
+a design's fitness is measured, how much each outer step costs, and several
+details the original left ambiguous or that could not work as written.
+
+## What changed, and why
+
+| Original spec | Problem | Revised design |
+|---|---|---|
+| Candidates adapted one after another on the shared Controller | Later candidates get a better-trained controller, so fitness depends on evaluation order | Every candidate is adapted on a **private copy** of the same Controller snapshot, in parallel; the copy is discarded |
+| Fitness = median − 0.25·IQR of the last 10 training epochs | Those points are correlated and still rising; the IQR penalises designs that are learning fast | Freeze the adapted copy and score it on **fixed held-out seeds**: mean − 0.5·std − part cost |
+| Raw fitness as Builder reward | Fitness drifts up as the Controller improves; archive scores go stale | Builder reward is the **rank within the batch**; archive elites are re-scored every iteration |
+| 8 designs per Builder update, each fully adapted | Too few samples for PPO; about 2 minutes per update | **Two-stage evaluation**: 48 designs screened zero-shot, the best 9 plus 3 random ones adapted |
+| Top-32 archive by fitness | Collapses to near-duplicates | **One elite per cell** of (part count, wheels, motor limbs, has spring) |
+| 2-layer GNN Controller | Reaches 2 hops; an 8-part chain has diameter 7 | **Transformer over parts** with a learned attention bias per tree distance |
+| Factored Builder action with independent heads | Slot validity depends on the chosen parent, so independent masks are wrong | **Autoregressive** parent → slot → kind → scale, each masked given the earlier choices; explicit STOP |
+| Bounding-circle overlap mask | Rejects many valid beam layouts | Exact oriented-box and circle tests with a small tolerance |
+| Part cost λ = 0.5 against a +100 bonus | Negligible | 2 points per part on a score in [−100, 200] |
+| Box2D | pybox2d wraps an older Box2D that, as far as I know, lacks rotary springs (not verified here) | **Pymunk** (Chipmunk2D, also allowed by the spec), which has damped rotary springs |
+| Weld joints | Stiff joints add solver error | Welded beams are merged into the parent's rigid body |
+| ±2% perturbation | Too small to expose flukes | ±10% positions, ±20% friction, ±10% motor torque, ±15% hurdle height |
+| Goal bonus could be collected by a fly-through | Stated intent, unspecified mechanics | 25 consecutive steps in the zone ends the episode with the bonus, once |
+| No instability handling | Physics exploits | Speed, spin, height and NaN guards end the episode with score −100 |
+| No baselines | Cannot tell whether the Builder learns | **Random** and **evolutionary** proposers share the identical evaluation pipeline |
+
+## System
+
+### Parts (`morph.py`)
+
+A design is a tree rooted at the chassis, at most 8 parts.
+
+- **Chassis**: 1.0 × 0.4 box with six slots (front, rear, top, bottom, bottom-front, bottom-rear).
+- **Driven wheel**: radius 0.2 / 0.3 / 0.45, velocity-controlled motor at the hub. At most four.
+- **Beam**: length 0.4 / 0.6 / 0.9, five slots (three at the tip, two at the middle). Its joint is one of
+  welded, motor (position servo, ±1.2 rad), soft spring or stiff spring (passive).
+
+An addition is legal if the slot is free, the wheel quota is not exhausted, and
+the new part does not penetrate any part other than its parent by more than
+0.06. Designs are identified by a canonical tree key, so the same robot built in
+a different order is recognised as a duplicate.
+
+### Simulation and tasks (`sim.py`)
+
+50 Hz control, 4 physics substeps, at most 400 steps (8 s). Parts of one robot
+do not collide with each other.
+
+- `locomote`: reach a goal 10 m away and stop in it.
+- `push`: push a block from 2.5 m into a zone at 7 m and leave it there.
+- `hurdle`: as `locomote`, with a 0.25 m high step at 4 m.
+
+Controller reward per step: progress toward the goal (10 in total), an approach
+term for `push`, +10 on success, and small penalties on mechanical work and
+command jitter. The **score** used for design fitness is separate and unshaped:
+100 × fraction of distance covered, plus 50 for success, plus up to 50 for
+finishing early.
+
+Each part observes its joint angle and speed, body orientation, position and
+velocity relative to the chassis, ground contact, previous command, motor
+torque, a static description of itself (kind, size, slot, rest pose), and the
+global task state (chassis motion, goal, block, hurdle, task, time left).
+
+### Networks (`models.py`)
+
+Both use the same encoder: a pre-norm transformer over part tokens, with
+padding masked and an attention bias learned per tree distance.
+
+- **Controller** (3 layers, width 64): one Gaussian command per actuated part and a value from
+  pooled tokens. Unactuated and padded parts are excluded from the log-probability.
+- **Builder** (2 layers, width 128): parent-or-STOP, then slot, kind and scale.
+
+### Training loop (`train.py`)
+
+After pre-training the Controller on random designs, each outer iteration:
+
+1. The Builder proposes 48 designs.
+2. **Screen**: each unique design is scored zero-shot with the shared Controller (4 episodes).
+3. **Adapt**: the top 9 by screening, 3 random others, and the 2 stalest archive elites are each
+   fine-tuned for 8 PPO updates on a private Controller copy in a worker process, then scored
+   deterministically on 8 fixed seeds. Scores are cached for 10 iterations.
+4. **Builder update**: unadapted designs are credited their screening fitness plus the batch's
+   median adaptation gain; all 48 are rank-normalised to [−1, 1]; PPO with entropy bonus 0.02.
+5. **Shared Controller**: 6 PPO updates on a mix of 50% adapted candidates, 30% archive elites,
+   20% random designs.
+
+At the end, the top five archive designs are adapted for 24 updates and scored
+on 32 seeds never used during the search.
+
+`--builder random` and `--builder evo` (mutation of archive elites) replace
+step 1 only.
+
+## Known limitations
+
+- Screening favours designs the current Controller already handles; three random promotions per
+  iteration are the only counterweight.
+- Adapted Controller copies are discarded, so their experience is not reused.
+- One task per run. The Builder already receives a task one-hot, but nothing trains across tasks yet.
+- Spring stiffness and rest angle are fixed per kind rather than designed.
+- The Controller reads no history beyond its previous command.
