@@ -1,0 +1,90 @@
+"""Builder rollouts (design construction episodes) and the Builder PPO update."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+from .models import BUILDER_IN, STOP, Builder
+from .morph import N_MAX, STATIC_DIM, Design
+
+
+@dataclass
+class BuilderConfig:
+    lr: float = 3e-4
+    clip: float = 0.2
+    epochs: int = 4
+    ent_coef: float = 0.02
+    vf_coef: float = 0.5
+    max_grad_norm: float = 0.5
+
+
+def builder_inputs(design: Design, task_id: int):
+    """(features, node mask, tree distance, valid additions, may stop)."""
+    feats = np.zeros((N_MAX, BUILDER_IN), dtype=np.float32)
+    feats[:, :STATIC_DIM] = design.static_features()
+    feats[:design.n, STATIC_DIM] = (N_MAX - design.n) / N_MAX
+    feats[:design.n, STATIC_DIM + 1 + task_id] = 1.0
+    valid = design.valid_mask()
+    # A robot needs at least one part besides the chassis.
+    allow_stop = design.n >= 2 or not valid.any()
+    return feats, design.node_mask(), design.tree_dist(), valid, allow_stop
+
+
+def sample_designs(model: Builder, task_id: int, n: int, greedy: bool = False):
+    """Build `n` designs. Returns (designs, trajectory of every decision)."""
+    designs = [Design() for _ in range(n)]
+    keys = ("feats", "mask", "dist", "valid", "allow_stop", "action", "logp", "value", "idx")
+    traj = {k: [] for k in keys}
+    active = list(range(n))
+    while active:
+        inputs = [builder_inputs(designs[i], task_id) for i in active]
+        feats, mask, dist, valid, allow_stop = (np.stack(x) for x in zip(*inputs))
+        with torch.no_grad():
+            action, logp, _, value = model(
+                torch.from_numpy(feats), torch.from_numpy(mask), torch.from_numpy(dist),
+                torch.from_numpy(valid), torch.from_numpy(allow_stop), greedy=greedy)
+        for name, arr in (("feats", feats), ("mask", mask), ("dist", dist), ("valid", valid),
+                          ("allow_stop", allow_stop), ("action", action.numpy()),
+                          ("logp", logp.numpy()), ("value", value.numpy()),
+                          ("idx", np.array(active))):
+            traj[name].append(arr)
+        still = []
+        for j, i in enumerate(active):
+            parent, slot, kind, scale = (int(v) for v in action[j])
+            if parent == STOP:
+                continue
+            designs[i] = designs[i].add(parent, slot, kind + 1, scale)
+            if designs[i].n < N_MAX:
+                still.append(i)
+        active = still
+    return designs, {k: np.concatenate(v) for k, v in traj.items()}
+
+
+def update_builder(model: Builder, opt: torch.optim.Optimizer, traj: dict,
+                   rewards: np.ndarray, cfg: BuilderConfig) -> dict:
+    """PPO on whole construction episodes; the only reward is the final one."""
+    ret = torch.as_tensor(rewards, dtype=torch.float32)[torch.from_numpy(traj["idx"])]
+    feats = torch.from_numpy(traj["feats"])
+    mask = torch.from_numpy(traj["mask"])
+    dist = torch.from_numpy(traj["dist"])
+    valid = torch.from_numpy(traj["valid"])
+    allow_stop = torch.from_numpy(traj["allow_stop"])
+    action = torch.from_numpy(traj["action"])
+    old_logp = torch.from_numpy(traj["logp"])
+    adv = ret - torch.from_numpy(traj["value"])
+    adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+    stats = {}
+    for _ in range(cfg.epochs):
+        _, logp, entropy, value = model(feats, mask, dist, valid, allow_stop, action=action)
+        ratio = (logp - old_logp).exp()
+        pg = -torch.min(ratio * adv, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv).mean()
+        vf = 0.5 * (value - ret).pow(2).mean()
+        loss = pg + cfg.vf_coef * vf - cfg.ent_coef * entropy.mean()
+        opt.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+        opt.step()
+        stats = {"pg": pg.item(), "vf": vf.item(), "entropy": entropy.mean().item()}
+    return stats
