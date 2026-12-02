@@ -81,7 +81,8 @@ After pre-training the Controller on random designs, each outer iteration:
    fine-tuned for 8 PPO updates on a private Controller copy in a worker process, then scored
    deterministically on 8 fixed seeds. Scores are cached for 10 iterations.
 4. **Builder update**: unadapted designs are credited their screening fitness plus the batch's
-   median adaptation gain; all 48 are rank-normalised to [−1, 1]; PPO with entropy bonus 0.02.
+   median adaptation gain; the better half of the 48 earn top-heavy rank weights in [−1, 1]; PPO with entropy bonus
+   0.02 plus an imitation term towards the six best archive designs.
 5. **Shared Controller**: 6 PPO updates on a mix of 50% adapted candidates, 30% archive elites,
    20% random designs.
 
