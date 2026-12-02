@@ -41,7 +41,7 @@ OBS_DIM = DYN_DIM + STATIC_DIM + GLOB_DIM
 _GROUND_TYPE = 100
 _BLOCK_TYPE = 101
 BLOCK_SIZE = 0.5
-HURDLE_HEIGHT = 0.25
+HURDLE_HEIGHT = 0.45  # small and mid wheels cannot climb this
 HURDLE_WIDTH = 0.8
 
 

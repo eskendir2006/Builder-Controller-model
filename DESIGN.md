@@ -49,7 +49,7 @@ do not collide with each other.
 
 - `locomote`: reach a goal 10 m away and stop in it.
 - `push`: push a block from 2.5 m into a zone at 7 m and leave it there.
-- `hurdle`: as `locomote`, with a 0.25 m high step at 4 m.
+- `hurdle`: as `locomote`, with a 0.45 m high step at 4 m. At full throttle only bodies with two driven wheels, at least one of them large, get over it; at 0.25 m every body did, so the task did not test design.
 
 Controller reward per step: progress toward the goal (10 in total), an approach
 term for `push`, +10 on success, and small penalties on mechanical work and
