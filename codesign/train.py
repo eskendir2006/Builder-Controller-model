@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .builder import BuilderConfig, sample_designs, update_builder
+from .builder import BuilderConfig, construction_steps, sample_designs, update_builder
 from .models import Builder, Controller, get_state
 from .morph import Design, mutate, random_design
 from .ppo import (PPOConfig, init_worker, job_collect, job_eval, job_finetune,
@@ -60,6 +60,8 @@ class TrainConfig:
     mix_candidates: float = 0.5
     mix_archive: float = 0.3
     cache_ttl: int = 10  # iterations an adapted score stays trusted
+    reward: str = "utility"  # utility (top-heavy) | rank
+    n_imitate: int = 6  # archive elites the Builder is pulled towards (0 disables)
     final_top: int = 5
     final_updates: int = 24
     final_episodes: int = 32
@@ -84,6 +86,27 @@ def centered_ranks(values) -> np.ndarray:
         tie = values == v
         ranks[tie] = ranks[tie].mean()
     return (2.0 * ranks / (len(values) - 1) - 1.0).astype(np.float32)
+
+
+def top_utilities(values) -> np.ndarray:
+    """Top-heavy rank weights in [-1, 1]: only the better half earns credit.
+
+    Plain ranks treat the step from worst to median like the step from median
+    to best, which lets a reliable mediocre design outweigh a rare excellent one.
+    """
+    values = np.asarray(values, dtype=np.float64)
+    n = len(values)
+    if n < 2 or np.all(values == values[0]):
+        return np.zeros(n, dtype=np.float32)
+    order = np.argsort(-values, kind="stable")
+    raw = np.maximum(0.0, np.log(n / 2 + 1) - np.log(np.arange(1, n + 1)))
+    util = np.empty(n)
+    util[order] = raw
+    for v in np.unique(values):
+        tie = values == v
+        util[tie] = util[tie].mean()
+    util = util / util.max()
+    return (2.0 * util - 1.0).astype(np.float32)
 
 
 class Archive:
@@ -262,8 +285,12 @@ def train(cfg: TrainConfig) -> dict:
                    for d in unique}
             builder_stats = {}
             if traj is not None:
-                rewards = centered_ranks([est[d] for d in designs])
-                builder_stats = update_builder(builder, builder_opt, traj, rewards, builder_cfg)
+                shape = top_utilities if cfg.reward == "utility" else centered_ranks
+                rewards = shape([est[d] for d in designs])
+                elites = [e["design"] for e in archive.elites()[:cfg.n_imitate]]
+                steps = construction_steps(elites, task_id) if elites else None
+                builder_stats = update_builder(builder, builder_opt, traj, rewards,
+                                               builder_cfg, steps)
 
             # Shared controller: generalist training on a mixture of designs.
             train_scores = [shared_update(training_mix(cfg, promoted, archive, rng))[0]
