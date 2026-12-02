@@ -41,7 +41,7 @@ class TrainConfig:
     builder: str = "ppo"  # ppo | random | evo
     seed: int = 0
     out: str = "runs/default"
-    workers: int = 14
+    workers: int = 8  # each worker holds its own PyTorch import (a few hundred MB)
     n_outer: int = 40
     batch_designs: int = 48
     n_promote: int = 12  # designs adapted per iteration
