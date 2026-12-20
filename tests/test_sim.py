@@ -124,3 +124,46 @@ def test_random_designs_do_not_explode_under_random_actions():
             assert np.isfinite(sim.obs()).all()
         exploded += sim.exploded
     assert exploded == 0
+
+
+def test_terrain_profiles():
+    from codesign.terrain import NO_CEILING, PIT_FLOOR, make_terrain
+    flat = lambda scale: 1.0  # noqa: E731
+    gap = make_terrain("gap", flat)
+    assert gap.ground_at(0.0) == 0.0 and gap.ground_at(4.5) == PIT_FLOOR
+    assert gap.ground_at(5.2) == 0.0
+    tunnel = make_terrain("tunnel", flat)
+    assert tunnel.ceiling_at(4.0) < 1.0 and tunnel.ceiling_at(0.0) == NO_CEILING
+    stairs = make_terrain("stairs", flat)
+    assert 0 < stairs.ground_at(3.6) < stairs.ground_at(5.0) < stairs.ground_at(9.0)
+    course = make_terrain("course", flat)
+    assert course.ground_at(3.0) == PIT_FLOOR and course.ceiling_at(6.0) < 1.0
+
+
+def test_scan_sees_terrain_ahead():
+    from codesign.sim import _G_SCAN, DYN_DIM, SCAN
+    sim = Sim(car(), "tunnel", seed=0, cfg=SimConfig(perturb=0.0))
+    g = sim.obs()[0, DYN_DIM + sim.static.shape[1]:]
+    assert (g[_G_SCAN:_G_SCAN + len(SCAN)] == 0).all()  # flat floor everywhere
+    ceiling = g[_G_SCAN + len(SCAN):_G_SCAN + 2 * len(SCAN)]
+    assert (ceiling[:-1] == 1).all() and ceiling[-1] < 0.3  # tunnel starts 3 m ahead
+    gap = Sim(car(), "gap", seed=0, cfg=SimConfig(perturb=0.0))
+    sim_x = gap.chassis.position.x
+    gap.chassis.position = (sim_x + 2.0, gap.chassis.position.y)  # gap now ~2 m ahead
+    g = gap.obs()[0, DYN_DIM + gap.static.shape[1]:]
+    assert g[_G_SCAN:_G_SCAN + len(SCAN)].min() < 0
+
+
+def test_course_needs_more_than_a_simple_car():
+    from codesign.calibrate import hand_designs, scripted
+
+    def ok(design, seed):
+        sim = Sim(design, "course", seed)
+        while not sim.done:
+            sim.step(scripted(sim))
+        return sim.success
+
+    hand = hand_designs()
+    assert all(ok(hand["long car"], s) for s in range(3))
+    assert not any(ok(hand["big car"], s) for s in range(3))  # too tall for the tunnel
+    assert not any(ok(hand["small car"], s) for s in range(3))  # falls into the gap

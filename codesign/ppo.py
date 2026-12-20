@@ -153,9 +153,9 @@ def _model(model_cfg, state) -> Controller:
 
 
 def job_eval(state, model_cfg, episodes, sim_cfg):
-    """Deterministic scores of the given controller on `episodes`."""
+    """Deterministic scores of the given controller on `episodes`, and steps used."""
     res = run_episodes(_model(model_cfg, state), episodes, sim_cfg, deterministic=True)
-    return res["scores"]
+    return res["scores"], int(res["steps"].sum())
 
 
 def job_collect(state, model_cfg, episodes, sim_cfg, ppo_cfg, seed):
@@ -177,14 +177,17 @@ def job_finetune(state, model_cfg, design, task, n_updates, n_envs, seed, eval_s
     opt = torch.optim.Adam(model.parameters(), lr=ppo_cfg.lr)
     rng = np.random.default_rng(seed)
     curve = []
+    steps = 0
     for _ in range(n_updates):
         episodes = [(design, task, int(s)) for s in rng.integers(0, 10 ** 9, n_envs)]
         res = run_episodes(model, episodes, sim_cfg, record=True, ppo=ppo_cfg)
         curve.append(float(res["scores"].mean()))
+        steps += int(res["steps"].sum())
         ppo_update(model, opt, res["batch"], ppo_cfg)
     res = run_episodes(model, [(design, task, s) for s in eval_seeds], sim_cfg,
                        deterministic=True)
-    out = {"scores": res["scores"], "curve": curve,
+    steps += int(res["steps"].sum())
+    out = {"scores": res["scores"], "curve": curve, "steps": steps,
            "success": float(res["success"].mean()), "exploded": int(res["exploded"].sum())}
     if return_state:
         out["state"] = get_state(model)

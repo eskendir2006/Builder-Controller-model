@@ -13,8 +13,9 @@ import pymunk
 
 from .morph import (BEAM_MOTOR, BEAM_WELD, N_MAX, SPRING_SOFT, SPRING_STIFF,
                     STATIC_DIM, WHEEL, Design)
+from .terrain import NO_CEILING, make_terrain
 
-TASKS = ("locomote", "push", "hurdle")
+TASKS = ("locomote", "push", "hurdle", "gap", "tunnel", "stairs", "course")
 DT = 1.0 / 50.0
 SUBSTEPS = 4
 
@@ -34,15 +35,17 @@ MOTOR_SIGN = -1.0
 MAX_SPEED = 40.0
 MAX_SPIN = 100.0
 
+# Terrain height and ceiling clearance sampled at these offsets from the chassis.
+SCAN = (-0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
 DYN_DIM = 12
-GLOB_DIM = 18
+_G_SCAN = 12
+_G_TASK = _G_SCAN + 2 * len(SCAN)
+GLOB_DIM = _G_TASK + len(TASKS) + 1
 OBS_DIM = DYN_DIM + STATIC_DIM + GLOB_DIM
 
 _GROUND_TYPE = 100
 _BLOCK_TYPE = 101
 BLOCK_SIZE = 0.5
-HURDLE_HEIGHT = 0.45  # small and mid wheels cannot climb this
-HURDLE_WIDTH = 0.8
 
 
 @dataclass
@@ -78,11 +81,6 @@ class Sim:
         self.space.gravity = (0.0, -9.81)
         self.space.iterations = 20
         self.space.collision_slop = 0.005
-
-        ground = pymunk.Segment(self.space.static_body, (-50.0, -0.05), (200.0, -0.05), 0.05)
-        ground.friction = 1.0
-        ground.collision_type = _GROUND_TYPE
-        self.space.add(ground)
 
         anchors, _, centers, shapes = design.geometry()
         n = design.n
@@ -164,16 +162,12 @@ class Sim:
         else:
             self.goal_x = 10.0 * jitter(0.1)
             self.zone = 0.75
-        self.hurdle = None  # (left edge, right edge, height)
-        if task == "hurdle":
-            x0, height = 4.0 * jitter(0.1), HURDLE_HEIGHT * jitter(0.15)
-            self.hurdle = (x0, x0 + HURDLE_WIDTH, height)
-            step = pymunk.Poly(self.space.static_body, [
-                (x0, -0.05), (x0 + HURDLE_WIDTH, -0.05),
-                (x0 + HURDLE_WIDTH, height), (x0, height)])
-            step.friction = 1.0
-            step.collision_type = _GROUND_TYPE
-            self.space.add(step)
+        self.terrain = make_terrain(task, jitter)
+        for x0, y0, x1, y1 in self.terrain.boxes():
+            box = pymunk.Poly(self.space.static_body, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+            box.friction = 1.0
+            box.collision_type = _GROUND_TYPE
+            self.space.add(box)
 
         self.t = 0
         self.hold = 0
@@ -326,10 +320,11 @@ class Sim:
             g[7], g[8] = (bx - cx) / 5.0, (by - cy) / 2.0
             g[9], g[10] = self.block.velocity.x / 5.0, self.block.velocity.y / 5.0
             g[11] = 1.0
-        if self.hurdle is not None:
-            g[12], g[13] = (self.hurdle[0] - cx) / 5.0, self.hurdle[2]
-        g[14 + TASKS.index(self.task)] = 1.0
-        g[17] = 1.0 - self.t / self.cfg.max_steps
+        for k, dx in enumerate(SCAN):
+            g[_G_SCAN + k] = self.terrain.ground_at(cx + dx)
+            g[_G_SCAN + len(SCAN) + k] = self.terrain.ceiling_at(cx + dx) / NO_CEILING
+        g[_G_TASK + TASKS.index(self.task)] = 1.0
+        g[-1] = 1.0 - self.t / self.cfg.max_steps
         out[:design.n, DYN_DIM + STATIC_DIM:] = g
         np.clip(out, -5.0, 5.0, out=out)
         return out
@@ -352,7 +347,7 @@ class Sim:
                          for x, y in shape[1]]
                 parts.append({"kind": kind, "poly": [(v.x, v.y) for v in verts]})
         snap = {"parts": parts, "goal": (self.goal_x, self.zone), "t": self.t,
-                "hurdle": self.hurdle}
+                "terrain": self.terrain.boxes()}
         if self.block is not None:
             h = BLOCK_SIZE / 2
             snap["block"] = [tuple(self.block.local_to_world(c))
