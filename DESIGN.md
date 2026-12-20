@@ -56,7 +56,7 @@ do not collide with each other.
 - `course`: a 1.0 m gap at 2.5 m, then a 0.62 m tunnel from 5 m to 8 m. The two pull against each other.
 
 Single obstacles turned out to be solved by a two- or three-part body, which
-random search finds within one iteration (1.5�3% of random bodies always
+random search finds within one iteration (1.5–3% of random bodies always
 succeed under a scripted controller). On `course` none of 400 random bodies
 succeeded, and enumeration found no body with one or two added parts that
 succeeds on every seed; a five-part long car always does. `python -m
@@ -97,7 +97,12 @@ After pre-training the Controller on random designs, each outer iteration:
    fine-tuned for 8 PPO updates on a private Controller copy in a worker process, then scored
    deterministically on 8 fixed seeds. Scores are cached for 10 iterations.
 4. **Builder update**: unadapted designs are credited their screening fitness plus the batch's
-   median adaptation gain; all 48 are rank-normalised to [−1, 1]; PPO with entropy bonus 0.02.
+   median adaptation gain. Unique designs are shaped into top-half utilities (below), plus a
+   novelty bonus `0.3 / sqrt(1 + proposals so far in the design's archive cell)`; each copy of a
+   design is weighted 1/copies. PPO with a KL early stop (0.02) and an entropy bonus that
+   adapts to hold about 2 nats per construction step. When a converged batch leaves free
+   adaptation slots, the best cached designs are adapted again on the iteration's new seeds
+   and their cached fitness becomes the running mean.
 5. **Shared Controller**: 6 PPO updates on a mix of 50% adapted candidates, 30% archive elites,
    20% random designs.
 
@@ -119,6 +124,20 @@ on 32 seeds never used during the search.
 
 `--builder random` and `--builder evo` (mutation of archive elites) replace
 step 1 only.
+
+### Builder collapse
+
+The first PPO runs collapsed: by iteration 29 the Builder proposed 7 distinct designs
+out of 48, entropy fell from 4.3 to 0.7, and the batch mean stayed near 30.
+A Builder-only loop on a hurdle-like fitness (rare passing bodies at ~150, the rest
+~30 minus part cost) reproduces this. The main cause is the reward: centred ranks
+turn the 120-point pass/fail gap into one rank step, while the part cost orders
+the many failing designs consistently, so the steadiest signal is "fewer parts"
+and the Builder converges on small bodies that cannot pass. NES-style top-half
+utilities remove the signal among poor designs. In that loop (3 seeds, 40
+iterations) the batch mean rose from 33 to 127 instead of staying at 30, and 12
+designs per batch stayed distinct instead of 3. Deduplication, novelty, the KL
+stop and the adaptive entropy bonus slow the remaining narrowing.
 
 ## Known limitations
 

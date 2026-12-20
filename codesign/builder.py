@@ -15,9 +15,33 @@ class BuilderConfig:
     lr: float = 3e-4
     clip: float = 0.2
     epochs: int = 4
-    ent_coef: float = 0.02
+    ent_coef: float = 0.02  # starting value; adapted towards target_entropy
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
+    target_kl: float = 0.02  # stop the update's epochs early past this; 0 disables
+    target_entropy: float = 2.0  # nats per construction step; 0 keeps ent_coef fixed
+    ent_rate: float = 0.25  # multiplicative step of the entropy coefficient
+    ent_coef_range: tuple = (1e-4, 1.0)
+
+
+class EntropyControl:
+    """Raises the entropy bonus when the Builder's entropy falls below target.
+
+    A fixed bonus lets the policy collapse onto a few designs once one of them
+    keeps winning; this one pushes back harder the further entropy drops.
+    """
+
+    def __init__(self, cfg: BuilderConfig):
+        self.cfg = cfg
+        self.coef = cfg.ent_coef
+
+    def update(self, entropy: float) -> float:
+        cfg = self.cfg
+        if cfg.target_entropy > 0:
+            step = cfg.ent_rate if entropy < cfg.target_entropy else -cfg.ent_rate
+            lo, hi = cfg.ent_coef_range
+            self.coef = float(np.clip(self.coef * np.exp(step), lo, hi))
+        return self.coef
 
 
 def builder_inputs(design: Design, task_id: int):
@@ -63,9 +87,19 @@ def sample_designs(model: Builder, task_id: int, n: int, greedy: bool = False):
 
 
 def update_builder(model: Builder, opt: torch.optim.Optimizer, traj: dict,
-                   rewards: np.ndarray, cfg: BuilderConfig) -> dict:
-    """PPO on whole construction episodes; the only reward is the final one."""
-    ret = torch.as_tensor(rewards, dtype=torch.float32)[torch.from_numpy(traj["idx"])]
+                   rewards: np.ndarray, cfg: BuilderConfig, weights=None,
+                   ent: EntropyControl | None = None) -> dict:
+    """PPO on whole construction episodes; the only reward is the final one.
+
+    weights: per-design loss weight, e.g. 1/copies so a design proposed ten
+    times pulls no harder than one proposed once. ent: adaptive entropy bonus.
+    """
+    idx = torch.from_numpy(traj["idx"])
+    ret = torch.as_tensor(rewards, dtype=torch.float32)[idx]
+    w = torch.ones(len(rewards)) if weights is None else torch.as_tensor(weights,
+                                                                          dtype=torch.float32)
+    w = w[idx]
+    w = w / w.sum()
     feats = torch.from_numpy(traj["feats"])
     mask = torch.from_numpy(traj["mask"])
     dist = torch.from_numpy(traj["dist"])
@@ -74,17 +108,28 @@ def update_builder(model: Builder, opt: torch.optim.Optimizer, traj: dict,
     action = torch.from_numpy(traj["action"])
     old_logp = torch.from_numpy(traj["logp"])
     adv = ret - torch.from_numpy(traj["value"])
-    adv = (adv - adv.mean()) / (adv.std() + 1e-8)
-    stats = {}
-    for _ in range(cfg.epochs):
+    mean = (w * adv).sum()
+    adv = (adv - mean) / ((w * (adv - mean) ** 2).sum().sqrt() + 1e-8)
+    coef = ent.coef if ent is not None else cfg.ent_coef
+    stats = {"epochs": 0, "kl": 0.0}
+    for epoch in range(cfg.epochs):
         _, logp, entropy, value = model(feats, mask, dist, valid, allow_stop, action=action)
-        ratio = (logp - old_logp).exp()
-        pg = -torch.min(ratio * adv, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv).mean()
-        vf = 0.5 * (value - ret).pow(2).mean()
-        loss = pg + cfg.vf_coef * vf - cfg.ent_coef * entropy.mean()
+        log_ratio = logp - old_logp
+        kl = float(((log_ratio.exp() - 1) - log_ratio).mean().detach())
+        if epoch == 0:
+            stats["entropy"] = float(entropy.mean().detach())
+        if cfg.target_kl > 0 and kl > cfg.target_kl:
+            break
+        ratio = log_ratio.exp()
+        pg = -(w * torch.min(ratio * adv, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv)).sum()
+        vf = 0.5 * (w * (value - ret).pow(2)).sum()
+        loss = pg + cfg.vf_coef * vf - coef * (w * entropy).sum()
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
         opt.step()
-        stats = {"pg": pg.item(), "vf": vf.item(), "entropy": entropy.mean().item()}
+        stats.update({"pg": pg.item(), "vf": vf.item(), "kl": kl, "epochs": epoch + 1})
+    stats["ent_coef"] = coef
+    if ent is not None:
+        ent.update(stats["entropy"])
     return stats
