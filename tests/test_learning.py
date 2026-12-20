@@ -221,8 +221,11 @@ def test_entropy_control_pushes_towards_target():
     high = ctl.coef
     assert ctl.update(3.0) < high
     for _ in range(100):
+        ctl.update(3.0)
+    assert ctl.coef == 0.02  # never below the starting bonus
+    for _ in range(100):
         ctl.update(0.0)
-    assert ctl.coef == BuilderConfig().ent_coef_range[1]
+    assert ctl.coef == BuilderConfig().ent_coef_max
     fixed = EntropyControl(BuilderConfig(target_entropy=0.0))
     assert fixed.update(0.0) == BuilderConfig().ent_coef
 

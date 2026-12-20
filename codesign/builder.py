@@ -21,14 +21,16 @@ class BuilderConfig:
     target_kl: float = 0.02  # stop the update's epochs early past this; 0 disables
     target_entropy: float = 2.0  # nats per construction step; 0 keeps ent_coef fixed
     ent_rate: float = 0.25  # multiplicative step of the entropy coefficient
-    ent_coef_range: tuple = (1e-4, 1.0)
+    ent_coef_max: float = 1.0
 
 
 class EntropyControl:
     """Raises the entropy bonus when the Builder's entropy falls below target.
 
     A fixed bonus lets the policy collapse onto a few designs once one of them
-    keeps winning; this one pushes back harder the further entropy drops.
+    keeps winning; this one pushes back harder the longer entropy stays low.
+    It never goes below the starting `ent_coef`: letting it decay while entropy
+    is still high leaves no bonus at the moment collapse begins.
     """
 
     def __init__(self, cfg: BuilderConfig):
@@ -39,8 +41,7 @@ class EntropyControl:
         cfg = self.cfg
         if cfg.target_entropy > 0:
             step = cfg.ent_rate if entropy < cfg.target_entropy else -cfg.ent_rate
-            lo, hi = cfg.ent_coef_range
-            self.coef = float(np.clip(self.coef * np.exp(step), lo, hi))
+            self.coef = float(np.clip(self.coef * np.exp(step), cfg.ent_coef, cfg.ent_coef_max))
         return self.coef
 
 
