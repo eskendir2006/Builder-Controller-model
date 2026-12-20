@@ -186,3 +186,78 @@ def test_compare_grid_and_plot(tmp_path):
     assert plot(tmp_path).exists()
     assert "| evo | 2 |" in summarize(groups)
     run_grid(args, extra)  # finished runs are skipped, not retrained
+
+
+def test_top_utilities_ignore_order_among_poor_designs():
+    from codesign.train import top_utilities
+    u = top_utilities([150.0, 30.0, 28.0, 26.0, 24.0, 22.0, 20.0, 18.0])
+    assert u[0] == 1.0 and u.argmax() == 0
+    bottom = u[4:]  # the worse half all get the same small penalty
+    assert np.allclose(bottom, bottom[0]) and bottom[0] < 0
+    assert list(top_utilities([2.0, 2.0])) == [0.0, 0.0]
+    tied = top_utilities([5.0, 5.0, 1.0, 0.0])
+    assert tied[0] == tied[1] == 1.0
+
+
+def test_builder_rewards_dedup_and_novelty():
+    from codesign.train import builder_rewards
+    a, b = car(), Design().add(0, 0, WHEEL, 2)
+    designs = [a, a, a, b]
+    est = {a: 10.0, b: 5.0}
+    cfg = TrainConfig(novelty=0.0)
+    rewards, weights = builder_rewards(designs, est, {}, cfg)
+    assert np.allclose(weights, [1 / 3, 1 / 3, 1 / 3, 1.0])
+    assert rewards[0] == rewards[1] == rewards[2] > rewards[3]
+    counts = {a.descriptor(): 99}
+    rewards, _ = builder_rewards([a, b], {a: 1.0, b: 1.0}, counts, TrainConfig(novelty=1.0))
+    assert rewards[1] > rewards[0]  # b's cell was never proposed before
+    assert counts[a.descriptor()] == 100 and counts[b.descriptor()] == 1
+
+
+def test_entropy_control_pushes_towards_target():
+    from codesign.builder import EntropyControl
+    ctl = EntropyControl(BuilderConfig(ent_coef=0.02, target_entropy=2.0, ent_rate=0.5))
+    assert ctl.update(1.0) > 0.02  # too little entropy: stronger bonus
+    high = ctl.coef
+    assert ctl.update(3.0) < high
+    for _ in range(100):
+        ctl.update(0.0)
+    assert ctl.coef == BuilderConfig().ent_coef_range[1]
+    fixed = EntropyControl(BuilderConfig(target_entropy=0.0))
+    assert fixed.update(0.0) == BuilderConfig().ent_coef
+
+
+def test_builder_update_stops_early_on_kl():
+    torch.manual_seed(0)
+    model = Builder()
+    opt = torch.optim.Adam(model.parameters(), lr=0.05)
+    designs, traj = sample_designs(model, 0, 32)
+    rewards = centered_ranks([d.n for d in designs])
+    stats = update_builder(model, opt, traj, rewards, BuilderConfig(target_kl=1e-6, epochs=8))
+    assert 1 <= stats["epochs"] < 8
+
+
+def test_utility_shaped_builder_learns_rare_successes():
+    """Hurdle-like landscape: rare passing bodies (two wheels, one large) score 150,
+    the rest 30 minus part cost. Centred ranks drift to small failing bodies;
+    top utilities learn to pass."""
+    from codesign.builder import EntropyControl
+    from codesign.train import builder_rewards
+
+    def f(d):
+        wheels = [s for k, s in zip(d.kind, d.scale) if k == WHEEL]
+        return (150.0 if len(wheels) >= 2 and max(wheels) == 2 else 30.0) - 2.0 * (d.n - 1)
+
+    def batch_mean(shape):
+        torch.manual_seed(0)
+        model = Builder()
+        bcfg = BuilderConfig()
+        opt, ent = torch.optim.Adam(model.parameters(), lr=bcfg.lr), EntropyControl(bcfg)
+        cfg, counts = TrainConfig(reward_shape=shape), {}
+        for _ in range(15):
+            designs, traj = sample_designs(model, 0, 48)
+            rewards, weights = builder_rewards(designs, {d: f(d) for d in designs}, counts, cfg)
+            update_builder(model, opt, traj, rewards, bcfg, weights=weights, ent=ent)
+        return np.mean([f(d) for d in sample_designs(model, 0, 96)[0]])
+
+    assert batch_mean("utility") > batch_mean("rank") + 20

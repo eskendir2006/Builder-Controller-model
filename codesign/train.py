@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .builder import BuilderConfig, sample_designs, update_builder
+from .builder import BuilderConfig, EntropyControl, sample_designs, update_builder
 from .models import Builder, Controller, get_state
 from .morph import Design, mutate, random_design
 from .ppo import (PPOConfig, init_worker, job_collect, job_eval, job_finetune,
@@ -68,6 +68,13 @@ class TrainConfig:
     holdout_top: int = 3
     holdout_episodes: int = 16
     max_env_steps: int = 0  # stop once the search has simulated this many steps; 0 = no cap
+    # Against Builder collapse:
+    reward_shape: str = "utility"  # utility (top designs only) | rank (old behaviour)
+    novelty: float = 0.3  # reward bonus novelty / sqrt(1 + proposals so far in the design's cell)
+    dedup: bool = True  # rank unique designs; weight each copy by 1/copies in the Builder loss
+    readapt_cached: bool = True  # fill free adaptation slots with the best cached designs
+    target_entropy: float = 2.0  # Builder entropy per step to hold; 0 keeps the bonus fixed
+    builder_kl: float = 0.02  # Builder update early stop; 0 disables
     dim: int = 64
     layers: int = 3
 
@@ -75,6 +82,58 @@ class TrainConfig:
 def fitness(scores, design: Design, cfg: TrainConfig) -> float:
     scores = np.asarray(scores, dtype=np.float64)
     return float(scores.mean() - cfg.k_std * scores.std() - cfg.part_cost * (design.n - 1))
+
+
+def builder_rewards(designs, est: dict, cell_counts: dict, cfg: TrainConfig):
+    """Per-design Builder rewards and loss weights for one proposed batch.
+
+    Ranks are taken over unique designs when `dedup` is on, and each copy is
+    weighted 1/copies, so proposing one design many times earns no extra pull.
+    A novelty bonus favours archive cells the Builder has rarely proposed.
+    `cell_counts` holds proposals in earlier batches and is updated here.
+    """
+    copies: dict = {}
+    for d in designs:
+        copies[d] = copies.get(d, 0) + 1
+    shape = top_utilities if cfg.reward_shape == "utility" else centered_ranks
+    if cfg.dedup:
+        unique = list(copies)
+        value = dict(zip(unique, shape([est[d] for d in unique])))
+        rewards = np.array([value[d] for d in designs], dtype=np.float32)
+        weights = np.array([1.0 / copies[d] for d in designs], dtype=np.float32)
+    else:
+        rewards = shape([est[d] for d in designs])
+        weights = np.ones(len(designs), dtype=np.float32)
+    if cfg.novelty:
+        bonus = [cfg.novelty / np.sqrt(1.0 + cell_counts.get(d.descriptor(), 0)) for d in designs]
+        rewards = rewards + np.asarray(bonus, dtype=np.float32)
+    for d in designs:
+        cell = d.descriptor()
+        cell_counts[cell] = cell_counts.get(cell, 0) + 1
+    return rewards, weights
+
+
+def top_utilities(values) -> np.ndarray:
+    """NES fitness shaping: positive utility for the top half by rank, the same
+    small penalty for the rest, scaled so the best design gets 1.
+
+    Unlike centred ranks, the order among poor designs carries no signal, so a
+    small consistent difference between failures (such as part cost) cannot
+    outweigh the rare design that succeeds. Ties share their average utility.
+    """
+    values = np.asarray(values, dtype=np.float64)
+    n = len(values)
+    if n < 2 or np.all(values == values[0]):
+        return np.zeros(n, dtype=np.float32)
+    order = np.argsort(-values, kind="stable")
+    raw = np.maximum(0.0, np.log(n / 2 + 1) - np.log(np.arange(1, n + 1)))
+    raw = raw / raw.sum() - 1.0 / n
+    util = np.empty(n)
+    util[order] = raw
+    for v in np.unique(values):
+        tie = values == v
+        util[tie] = util[tie].mean()
+    return (util / util.max()).astype(np.float32)
 
 
 def centered_ranks(values) -> np.ndarray:
@@ -205,14 +264,17 @@ def train(cfg: TrainConfig) -> dict:
     torch.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
     task_id = TASKS.index(cfg.task)
-    sim_cfg, ppo_cfg, builder_cfg = SimConfig(), PPOConfig(), BuilderConfig()
+    sim_cfg, ppo_cfg = SimConfig(), PPOConfig()
+    builder_cfg = BuilderConfig(target_entropy=cfg.target_entropy, target_kl=cfg.builder_kl)
+    entropy_ctl = EntropyControl(builder_cfg)
+    cell_counts: dict = {}  # archive cell -> designs proposed there so far
 
     controller = Controller(cfg.dim, cfg.layers)
     ctrl_opt = torch.optim.Adam(controller.parameters(), lr=ppo_cfg.lr)
     builder = Builder()
     builder_opt = torch.optim.Adam(builder.parameters(), lr=builder_cfg.lr)
     archive = Archive()
-    cache: dict = {}  # design -> (adapted fitness, iteration measured)
+    cache: dict = {}  # design -> (mean adapted fitness, iteration last measured, times measured)
     ev = Evaluator(cfg, sim_cfg, ppo_cfg)
     probe_rng = np.random.default_rng(12345)
     probes = [random_design(probe_rng) for _ in range(8)]
@@ -271,6 +333,11 @@ def train(cfg: TrainConfig) -> dict:
             n_top = max(0, cfg.n_promote - cfg.n_explore)
             promoted = pool[:n_top]
             rest = pool[n_top:]
+            if cfg.readapt_cached and len(promoted) < n_top:
+                # A converged batch is mostly cached designs; rather than spend the
+                # budget on leftovers, measure its best designs again on new seeds.
+                again = sorted(fresh, key=lambda d: -cache[d][0])
+                promoted += again[:n_top - len(promoted)]
             if rest and cfg.n_explore:
                 picks = rng.choice(len(rest), size=min(cfg.n_explore, len(rest)), replace=False)
                 promoted += [rest[int(i)] for i in picks]
@@ -280,22 +347,27 @@ def train(cfg: TrainConfig) -> dict:
             job_seed += 1
             adapted = promoted + reeval
             results = ev.adapt(state, adapted, job_seed, seed_base=eval_base)
-            f1 = {}
+            f1, raw = {}, {}
             for d, res in zip(adapted, results):
-                f1[d] = fitness(res["scores"], d, cfg)
-                cache[d] = (f1[d], it)
+                raw[d] = fitness(res["scores"], d, cfg)
+                f1[d] = raw[d]
+                if d in fresh:  # measured before: average, against one lucky seed set
+                    mean, _, n = cache[d]
+                    f1[d] = (mean * n + raw[d]) / (n + 1)
+                cache[d] = (f1[d], it, cache[d][2] + 1 if d in fresh else 1)
                 archive.consider(d, f1[d], it, res["scores"])
             t2 = time.time()
 
             # Unadapted designs are credited with the typical adaptation gain.
-            gains = [f1[d] - f0[d] for d in promoted]
+            gains = [raw[d] - f0[d] for d in promoted]
             gain = float(np.median(gains)) if gains else 0.0
             est = {d: f1[d] if d in f1 else cache[d][0] if d in fresh else f0[d] + gain
                    for d in unique}
             builder_stats = {}
             if traj is not None:
-                rewards = centered_ranks([est[d] for d in designs])
-                builder_stats = update_builder(builder, builder_opt, traj, rewards, builder_cfg)
+                rewards, weights = builder_rewards(designs, est, cell_counts, cfg)
+                builder_stats = update_builder(builder, builder_opt, traj, rewards, builder_cfg,
+                                               weights=weights, ent=entropy_ctl)
 
             # Shared controller: generalist training on a mixture of designs.
             train_scores = [shared_update(training_mix(cfg, promoted, archive, rng))[0]
