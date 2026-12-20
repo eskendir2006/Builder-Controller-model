@@ -140,3 +140,49 @@ def test_training_loop_end_to_end(tmp_path, builder):
     assert [r["it"] for r in rows] == [0, 1]
     assert all(np.isfinite(r["archive_best"]) for r in rows)
     assert result["final"] and (tmp_path / builder / "final.pkl").exists()
+    assert 0 < rows[0]["env_steps"] < rows[1]["env_steps"] == result["env_steps"]
+    assert "holdout_best" not in rows[0] and np.isfinite(rows[1]["holdout_best"])
+
+
+TINY = dict(workers=2, n_outer=5, batch_designs=6, n_promote=2, n_explore=1, n_reeval=1,
+            screen_episodes=1, eval_episodes=2, inner_updates=1, inner_envs=2,
+            shared_updates=1, shared_episodes=4, pretrain_updates=1, final_top=1,
+            final_updates=1, final_episodes=2, holdout_every=1, holdout_top=1,
+            holdout_episodes=2)
+
+
+def test_step_budget_stops_the_search(tmp_path):
+    cfg = TrainConfig(task="course", builder="random", out=str(tmp_path / "r"),
+                      **{**TINY, "max_env_steps": 1})
+    result = train(cfg)
+    rows = [json.loads(line) for line in (tmp_path / "r" / "log.jsonl").read_text().splitlines()]
+    assert len(rows) == 1 and "holdout_best" in rows[0]
+    assert json.loads((tmp_path / "r" / "final.json").read_text())["env_steps"] == \
+        result["env_steps"]
+
+
+def test_bool_flags_parse():
+    import argparse
+
+    from codesign.train import add_config_args
+    parser = argparse.ArgumentParser()
+    add_config_args(parser)
+    assert parser.parse_args(["--rotate_eval_seeds", "false"]).rotate_eval_seeds is False
+    assert parser.parse_args([]).rotate_eval_seeds is True
+
+
+def test_compare_grid_and_plot(tmp_path):
+    import argparse
+
+    from codesign.compare import load_runs, mean_ci, plot, run_grid, summarize
+    m, h = mean_ci([1.0, 2.0, 3.0])
+    assert m == 2.0 and h == pytest.approx(4.30 / np.sqrt(3))
+    args = argparse.Namespace(task="locomote", methods=["random", "evo"], seeds=[0, 1],
+                              out=str(tmp_path))
+    extra = {**TINY, "n_outer": 2}
+    run_grid(args, extra)
+    groups = load_runs(tmp_path)
+    assert sorted(groups) == ["evo", "random"] and all(len(v) == 2 for v in groups.values())
+    assert plot(tmp_path).exists()
+    assert "| evo | 2 |" in summarize(groups)
+    run_grid(args, extra)  # finished runs are skipped, not retrained

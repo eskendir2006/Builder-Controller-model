@@ -50,6 +50,22 @@ do not collide with each other.
 - `locomote`: reach a goal 10 m away and stop in it.
 - `push`: push a block from 2.5 m into a zone at 7 m and leave it there.
 - `hurdle`: as `locomote`, with a 0.45 m high step at 4 m. At full throttle only bodies with two driven wheels, at least one of them large, get over it; at 0.25 m every body did, so the task did not test design.
+- `gap`: a 1.1 m wide, 1 m deep pit at 4 m. Needs big wheels or a long wheelbase.
+- `tunnel`: a 0.62 m high ceiling from 3 m to 7 m. Rules out big wheels.
+- `stairs`: four 0.18 m steps up, 0.9 m tread.
+- `course`: a 1.0 m gap at 2.5 m, then a 0.62 m tunnel from 5 m to 8 m. The two pull against each other.
+
+Single obstacles turned out to be solved by a two- or three-part body, which
+random search finds within one iteration (1.5–3% of random bodies always
+succeed under a scripted controller). On `course` none of 400 random bodies
+succeeded, and enumeration found no body with one or two added parts that
+succeeds on every seed; a five-part long car always does. `python -m
+codesign.calibrate` reproduces these numbers.
+
+Terrain is a set of boxes (`terrain.py`); the observation carries ground height
+and ceiling clearance at eight points from 0.5 m behind to 3 m ahead of the
+chassis instead of hurdle-specific features. This changes the observation size,
+so controller weights from before this change do not load.
 
 Controller reward per step: progress toward the goal (10 in total), an approach
 term for `push`, +10 on success, and small penalties on mechanical work and
@@ -87,6 +103,19 @@ After pre-training the Controller on random designs, each outer iteration:
 
 At the end, the top five archive designs are adapted for 24 updates and scored
 on 32 seeds never used during the search.
+
+### Measuring progress
+
+- Every `holdout_every` iterations the top three archive designs are adapted and
+  scored on 16 of those unseen seeds; this is the headline curve, because
+  `archive_best` is inflated by selecting the luckiest of many noisy scores.
+- Eval seeds rotate every iteration (`rotate_eval_seeds`), so a design cannot
+  stay in the archive on the strength of one lucky seed set.
+- `env_steps` counts the control steps the search simulates (screening,
+  adaptation, shared training; not pre-training or measurement). Compare
+  methods against it, and cap it with `max_env_steps` for equal budgets.
+- `compare.py` runs methods x seeds from a shared pre-trained controller per
+  seed and reports means with 95% t-intervals.
 
 `--builder random` and `--builder evo` (mutation of archive elites) replace
 step 1 only.

@@ -63,6 +63,11 @@ class TrainConfig:
     final_top: int = 5
     final_updates: int = 24
     final_episodes: int = 32
+    rotate_eval_seeds: bool = True  # fresh eval seeds each iteration, against the winner's curse
+    holdout_every: int = 5  # iterations between held-out checks of the archive's top designs
+    holdout_top: int = 3
+    holdout_episodes: int = 16
+    max_env_steps: int = 0  # stop once the search has simulated this many steps; 0 = no cap
     dim: int = 64
     layers: int = 3
 
@@ -115,6 +120,7 @@ class Evaluator:
         self.cfg, self.sim_cfg, self.ppo_cfg = cfg, sim_cfg, ppo_cfg
         self.model_cfg = (cfg.dim, cfg.layers)
         self.pool = ProcessPoolExecutor(cfg.workers, initializer=init_worker)
+        self.env_steps = 0  # simulated control steps spent by the search
 
     def close(self):
         self.pool.shutdown(cancel_futures=True)
@@ -126,10 +132,12 @@ class Evaluator:
             job_eval, state, self.model_cfg,
             [(d, self.cfg.task, seed_base + s) for s in range(n)], self.sim_cfg)
             for d in designs]
-        return [f.result() for f in futures]
+        results = [f.result() for f in futures]
+        self.env_steps += sum(steps for _, steps in results)
+        return [scores for scores, _ in results]
 
     def adapt(self, state, designs, seed, n_updates=None, n_episodes=None,
-              seed_base=EVAL_SEED, return_state=False):
+              seed_base=EVAL_SEED, return_state=False, count=True):
         """Fine-tune a private controller copy per design, then score it."""
         cfg = self.cfg
         eval_seeds = [seed_base + s for s in range(n_episodes or cfg.eval_episodes)]
@@ -138,7 +146,10 @@ class Evaluator:
             n_updates or cfg.inner_updates, cfg.inner_envs, seed * 1000 + i, eval_seeds,
             self.sim_cfg, self.ppo_cfg, return_state)
             for i, d in enumerate(designs)]
-        return [f.result() for f in futures]
+        results = [f.result() for f in futures]
+        if count:
+            self.env_steps += sum(r["steps"] for r in results)
+        return results
 
     def collect(self, state, designs, seed, rng):
         """Stochastic rollouts of `designs` (one episode each) for a PPO update."""
@@ -150,7 +161,9 @@ class Evaluator:
             futures.append(self.pool.submit(job_collect, state, self.model_cfg, episodes,
                                             self.sim_cfg, self.ppo_cfg, seed * 1000 + w))
         results = [f.result() for f in futures]
-        return merge_batches([r[0] for r in results]), np.concatenate([r[1] for r in results])
+        batch = merge_batches([r[0] for r in results])
+        self.env_steps += len(batch["obs"])
+        return batch, np.concatenate([r[1] for r in results])
 
 
 def propose(cfg: TrainConfig, builder, archive: Archive, rng, task_id: int):
@@ -213,6 +226,22 @@ def train(cfg: TrainConfig) -> dict:
         stats = ppo_update(controller, ctrl_opt, batch, ppo_cfg)
         return float(scores.mean()), stats
 
+    def holdout():
+        """Adapt the archive's top designs and score them on seeds the search never uses.
+
+        Nothing here feeds back into the search, so it measures progress without
+        the selection bias of `archive_best`. Its steps are not charged to the budget.
+        """
+        nonlocal job_seed
+        job_seed += 1
+        top = [e["design"] for e in archive.elites()[:cfg.holdout_top]]
+        results = ev.adapt(get_state(controller), top, job_seed,
+                           n_episodes=cfg.holdout_episodes, seed_base=FINAL_SEED, count=False)
+        fits = [fitness(r["scores"], d, cfg) for d, r in zip(top, results)]
+        k = int(np.argmax(fits))
+        return {"holdout_best": fits[k], "holdout_score": float(results[k]["scores"].mean()),
+                "holdout_success": results[k]["success"], "holdout_design": repr(top[k])}
+
     try:
         if cfg.pretrained:
             controller.load_state_dict(torch.load(cfg.pretrained))
@@ -222,15 +251,18 @@ def train(cfg: TrainConfig) -> dict:
                 print(f"pretrain {u:3d}  train score {mean:7.1f}  kl {stats['kl']:.3f}  "
                       f"{time.time() - t_start:6.0f}s", flush=True)
         torch.save(controller.state_dict(), out / "pretrained.pt")
+        ev.env_steps = 0  # the budget covers the search, not pre-training
 
         for it in range(cfg.n_outer):
             t0 = time.time()
             designs, traj = propose(cfg, builder, archive, rng, task_id)
             unique = list(dict.fromkeys(designs))
             state = get_state(controller)
+            eval_base = EVAL_SEED + (1000 * it if cfg.rotate_eval_seeds else 0)
 
             # Stage A: cheap zero-shot screening of every unique design.
-            f0 = {d: fitness(s, d, cfg) for d, s in zip(unique, ev.screen(state, unique))}
+            f0 = {d: fitness(s, d, cfg)
+                  for d, s in zip(unique, ev.screen(state, unique, seed_base=eval_base))}
             t1 = time.time()
 
             # Stage B: adapt the promising ones, a few random ones, and stale elites.
@@ -247,7 +279,7 @@ def train(cfg: TrainConfig) -> dict:
             reeval = [e["design"] for e in stale[:cfg.n_reeval]]
             job_seed += 1
             adapted = promoted + reeval
-            results = ev.adapt(state, adapted, job_seed)
+            results = ev.adapt(state, adapted, job_seed, seed_base=eval_base)
             f1 = {}
             for d, res in zip(adapted, results):
                 f1[d] = fitness(res["scores"], d, cfg)
@@ -272,8 +304,10 @@ def train(cfg: TrainConfig) -> dict:
             t3 = time.time()
 
             best = archive.best()
+            out_of_budget = 0 < cfg.max_env_steps <= ev.env_steps
+            last = out_of_budget or it == cfg.n_outer - 1
             row = {
-                "it": it, "time": time.time() - t_start,
+                "it": it, "time": time.time() - t_start, "env_steps": ev.env_steps,
                 "batch_mean_est": float(np.mean([est[d] for d in designs])),
                 "batch_best_est": float(max(est[d] for d in designs)),
                 "batch_mean_parts": float(np.mean([d.n for d in designs])),
@@ -287,6 +321,10 @@ def train(cfg: TrainConfig) -> dict:
                 "builder": builder_stats,
                 "secs": {"screen": t1 - t0, "adapt": t2 - t1, "shared": t3 - t2},
             }
+            if last or (cfg.holdout_every and (it + 1) % cfg.holdout_every == 0):
+                row.update(holdout())
+                print(f"holdout {row['holdout_best']:6.1f} (score {row['holdout_score']:6.1f}, "
+                      f"success {row['holdout_success']:.2f})  {row['holdout_design']}", flush=True)
             with log_path.open("a") as fh:
                 fh.write(json.dumps(row) + "\n")
             print(f"it {it:3d}  est mean {row['batch_mean_est']:6.1f} best "
@@ -298,13 +336,16 @@ def train(cfg: TrainConfig) -> dict:
                         "it": it}, out / "ckpt.pt")
             with (out / "archive.pkl").open("wb") as fh:
                 pickle.dump(archive.cells, fh)
+            if out_of_budget:
+                print(f"step budget {cfg.max_env_steps} reached", flush=True)
+                break
 
         # Final report: longer adaptation and fresh seeds for the top designs.
         top = archive.elites()[:cfg.final_top]
         job_seed += 1
         results = ev.adapt(get_state(controller), [e["design"] for e in top], job_seed,
                            n_updates=cfg.final_updates, n_episodes=cfg.final_episodes,
-                           seed_base=FINAL_SEED, return_state=True)
+                           seed_base=FINAL_SEED, return_state=True, count=False)
         final = []
         for e, res in zip(top, results):
             final.append({
@@ -318,20 +359,36 @@ def train(cfg: TrainConfig) -> dict:
         with (out / "final.pkl").open("wb") as fh:
             pickle.dump(final, fh)
         summary = [{k: v for k, v in r.items() if k not in ("design", "state")} for r in final]
-        (out / "final.json").write_text(json.dumps(summary, indent=2))
         for r in summary:
             print(f"final {r['final_fitness']:6.1f} (score {r['final_mean_score']:6.1f}, "
                   f"success {r['final_success']:.2f})  {r['repr']}", flush=True)
-        return {"final": summary, "seconds": time.time() - t_start}
+        (out / "final.json").write_text(json.dumps(
+            {"env_steps": ev.env_steps, "designs": summary}, indent=2))
+        return {"final": summary, "env_steps": ev.env_steps, "seconds": time.time() - t_start}
     finally:
         ev.close()
+
+
+def _bool(text: str) -> bool:
+    if text.lower() in ("1", "true", "yes", "on"):
+        return True
+    if text.lower() in ("0", "false", "no", "off"):
+        return False
+    raise argparse.ArgumentTypeError(f"expected true or false, got {text!r}")
+
+
+def add_config_args(parser: argparse.ArgumentParser, skip=()) -> None:
+    """One --flag per TrainConfig field."""
+    for f in fields(TrainConfig):
+        if f.name not in skip:
+            kind = _bool if isinstance(f.default, bool) else type(f.default)
+            parser.add_argument(f"--{f.name}", type=kind, default=f.default)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    for f in fields(TrainConfig):
-        parser.add_argument(f"--{f.name}", type=type(f.default), default=f.default)
+    add_config_args(parser)
     train(TrainConfig(**vars(parser.parse_args())))
 
 

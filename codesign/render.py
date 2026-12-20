@@ -36,12 +36,11 @@ LABELS = {CHASSIS: "chassis", WHEEL: "driven wheel", BEAM_WELD: "welded beam",
 def draw(ax, snap: dict, world: bool = True):
     """Draw one simulation snapshot."""
     if world:
-        ax.axhspan(-5, 0, color="#e5e9f0", zorder=0)
+        for x0, y0, x1, y1 in snap["terrain"]:
+            color = "#e5e9f0" if y0 < 0 and y1 <= 0 else "#b0b7c3"
+            ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, color=color, zorder=1))
         gx, zone = snap["goal"]
-        ax.add_patch(Rectangle((gx - zone, 0), 2 * zone, 0.06, color="#ebcb8b", zorder=1))
-        if snap.get("hurdle"):
-            x0, x1, h = snap["hurdle"]
-            ax.add_patch(Rectangle((x0, 0), x1 - x0, h, color="#b0b7c3", zorder=1))
+        ax.add_patch(Rectangle((gx - zone, 0), 2 * zone, 0.06, color="#ebcb8b", zorder=2))
         if "block" in snap:
             ax.add_patch(Polygon(snap["block"], color="#bf616a", zorder=2))
     for part in snap["parts"]:
@@ -133,7 +132,7 @@ def replay(run: Path, rank: int = 0, seed: int = FINAL_SEED, out: Path | None = 
         ax.clear()
         draw(ax, snap)
         ax.set_xlim(-1.5, snap["goal"][0] + 2.0)
-        ax.set_ylim(-0.3, 2.6)
+        ax.set_ylim(-1.1, 2.6)
         ax.set_title(f"{run.name} rank {rank}: {cfg['task']}, t = {snap['t'] / 50:.1f}s",
                      fontsize=10)
 
