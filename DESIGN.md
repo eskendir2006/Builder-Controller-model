@@ -139,6 +139,16 @@ iterations) the batch mean rose from 33 to 127 instead of staying at 30, and 12
 designs per batch stayed distinct instead of 3. Deduplication, novelty, the KL
 stop and the adaptive entropy bonus slow the remaining narrowing.
 
+### Results on `course`
+
+Three seeds, 20 iterations each (`results/course`). Best design's final fitness,
+mean ± 95% interval: fixed Builder 54.1 ± 51.4 (two of three seeds found bodies
+that succeed 31% and 62% of the time), random 45.5 ± 40.8, old Builder
+41.9 ± 8.0, evo 38.3 ± 10.9; the old Builder and evo never succeeded. The
+hand-built long car scores 122.7 after the same adaptation, so the search, not
+the controller, is the bottleneck. More seeds are needed before the fixed
+Builder's lead is significant.
+
 ## Known limitations
 
 - Screening favours designs the current Controller already handles; three random promotions per
