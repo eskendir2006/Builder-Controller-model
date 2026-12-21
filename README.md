@@ -3,7 +3,8 @@
 Reinforcement learning that designs a 2D robot's body and its controller together.
 A Builder policy assembles robots from a chassis, wheels, beams, motor limbs and
 spring limbs; a shared Controller policy drives them in a Pymunk simulation.
-See [DESIGN.md](DESIGN.md) for the design and how it differs from the original spec.
+See [DESIGN.md](DESIGN.md) for the design and how it differs from the original spec,
+and [REPORT.md](REPORT.md) for the first experiment's results and recommended next steps.
 
 ## Setup
 

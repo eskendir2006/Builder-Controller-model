@@ -4,12 +4,14 @@ import numpy as np
 import pytest
 import torch
 
-from codesign.builder import BuilderConfig, builder_inputs, sample_designs, update_builder
+from codesign.builder import (BuilderConfig, builder_inputs, construction_steps,
+                              sample_designs, update_builder)
 from codesign.models import STOP, Builder, Controller
 from codesign.morph import N_MAX, WHEEL, Design, random_design
 from codesign.ppo import PPOConfig, ppo_update, run_episodes
 from codesign.sim import TASKS, Sim, SimConfig
-from codesign.train import Archive, TrainConfig, centered_ranks, fitness, train
+from codesign.train import (Archive, TrainConfig, centered_ranks, fitness, top_utilities,
+                            train)
 
 
 def car():
@@ -107,6 +109,31 @@ def test_centered_ranks():
     assert list(centered_ranks([5.0, 1.0, 3.0])) == [1.0, -1.0, 0.0]
     assert list(centered_ranks([2.0, 2.0, 2.0])) == [0.0, 0.0, 0.0]
     assert centered_ranks([1.0, 1.0, 9.0])[0] == centered_ranks([1.0, 1.0, 9.0])[1] == -0.5
+
+
+def test_top_utilities_reward_only_the_better_half():
+    u = top_utilities([0.0, 1.0, 2.0, 3.0, 4.0, 160.0])
+    assert u[5] == 1.0 and u[0] == u[1] == u[2] == -1.0
+    assert u[5] > u[4] > u[3] > -1.0
+    # the best sample stands out far more than under plain ranks
+    assert u[5] - u[4] > 2 * (centered_ranks([0, 1, 2, 3, 4, 160])[5]
+                              - centered_ranks([0, 1, 2, 3, 4, 160])[4])
+    assert list(top_utilities([7.0, 7.0])) == [0.0, 0.0]
+
+
+def test_imitation_pulls_builder_towards_elites():
+    torch.manual_seed(0)
+    model = Builder()
+    cfg = BuilderConfig(lr=1e-3, bc_coef=1.0)
+    opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
+    elite = Design().add(0, 5, WHEEL, 1).add(0, 0, WHEEL, 2)
+    steps = construction_steps([elite], 0)
+    assert len(steps["action"]) == 3 and steps["action"][-1][0] == STOP
+    for _ in range(60):
+        designs, traj = sample_designs(model, 0, 32)
+        update_builder(model, opt, traj, np.zeros(32, dtype=np.float32), cfg, steps)
+    samples = sample_designs(model, 0, 100)[0]
+    assert sum(d == elite for d in samples) > 30
 
 
 def test_fitness_penalises_spread_and_parts():

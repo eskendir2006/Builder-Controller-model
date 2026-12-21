@@ -17,6 +17,7 @@ class BuilderConfig:
     epochs: int = 4
     ent_coef: float = 0.02  # starting value; adapted towards target_entropy
     vf_coef: float = 0.5
+    bc_coef: float = 0.3  # weight of imitating the archive's best designs
     max_grad_norm: float = 0.5
     target_kl: float = 0.02  # stop the update's epochs early past this; 0 disables
     target_entropy: float = 2.0  # nats per construction step; 0 keeps ent_coef fixed
@@ -87,6 +88,24 @@ def sample_designs(model: Builder, task_id: int, n: int, greedy: bool = False):
     return designs, {k: np.concatenate(v) for k, v in traj.items()}
 
 
+def construction_steps(designs, task_id: int) -> dict:
+    """The decisions that build each design, as inputs and actions to imitate."""
+    keys = ("feats", "mask", "dist", "valid", "allow_stop", "action")
+    out = {k: [] for k in keys}
+    for target in designs:
+        design = Design()
+        steps = [(p, s, k - 1, c) for p, s, k, c in target.nodes()]
+        if target.n < N_MAX:
+            steps.append((STOP, 0, 0, 0))
+        for step in steps:
+            for key, value in zip(keys, builder_inputs(design, task_id) + (step,)):
+                out[key].append(value)
+            if step[0] != STOP:
+                design = design.add(step[0], step[1], step[2] + 1, step[3])
+    return {k: np.stack(v) if k != "action" else np.array(v, dtype=np.int64)
+            for k, v in out.items()}
+
+
 def update_builder(model: Builder, opt: torch.optim.Optimizer, traj: dict,
                    rewards: np.ndarray, cfg: BuilderConfig, weights=None,
                    ent: EntropyControl | None = None) -> dict:
@@ -101,6 +120,9 @@ def update_builder(model: Builder, opt: torch.optim.Optimizer, traj: dict,
                                                                           dtype=torch.float32)
     w = w[idx]
     w = w / w.sum()
+                   rewards: np.ndarray, cfg: BuilderConfig, elites: dict | None = None) -> dict:
+    """PPO on whole construction episodes; the only reward is the final one."""
+    ret = torch.as_tensor(rewards, dtype=torch.float32)[torch.from_numpy(traj["idx"])]
     feats = torch.from_numpy(traj["feats"])
     mask = torch.from_numpy(traj["mask"])
     dist = torch.from_numpy(traj["dist"])
@@ -125,6 +147,16 @@ def update_builder(model: Builder, opt: torch.optim.Optimizer, traj: dict,
         pg = -(w * torch.min(ratio * adv, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv)).sum()
         vf = 0.5 * (w * (value - ret).pow(2)).sum()
         loss = pg + cfg.vf_coef * vf - coef * (w * entropy).sum()
+        ratio = (logp - old_logp).exp()
+        pg = -torch.min(ratio * adv, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv).mean()
+        vf = 0.5 * (value - ret).pow(2).mean()
+        loss = pg + cfg.vf_coef * vf - cfg.ent_coef * entropy.mean()
+        if elites is not None and cfg.bc_coef > 0:
+            _, elite_logp, _, _ = model(
+                *(torch.from_numpy(elites[k]) for k in
+                  ("feats", "mask", "dist", "valid", "allow_stop")),
+                action=torch.from_numpy(elites["action"]))
+            loss = loss - cfg.bc_coef * elite_logp.mean()
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
