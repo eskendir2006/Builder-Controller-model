@@ -105,7 +105,12 @@ After pre-training the Controller on random designs, each outer iteration:
    leaves free adaptation slots, the best cached designs are adapted again on the iteration's
    new seeds and their cached fitness becomes the running mean.
 5. **Shared Controller**: 6 PPO updates on a mix of 50% adapted candidates, 30% archive elites,
-   20% random designs.
+   20% random designs. With `--distill true`, every adapted copy that beat the shared
+   Controller's zero-shot fitness on its own design then becomes a teacher: every 4th step of
+   its evaluation episodes, with its actions, trains the shared Controller's mean action
+   (2 epochs, squared error over actuated parts). Off by default; see below.
+   `screen_corr` in the log is the rank correlation between zero-shot and adapted fitness
+   of the adapted designs.
 
 At the end, the top five archive designs are adapted for 24 updates and scored
 on 32 seeds never used during the search.
@@ -140,7 +145,9 @@ iterations) the batch mean rose from 33 to 127 instead of staying at 30, and 12
 designs per batch stayed distinct instead of 3. Deduplication, novelty, the KL
 stop and the adaptive entropy bonus slow the remaining narrowing.
 The imitation term towards archive elites came from a separate branch and was
-merged after these measurements; the combined update has not been benchmarked.
+merged after these measurements. In the same loop with the combined update (3 seeds), the
+imitation term raised the batch mean at iteration 9 from 58 to 82 and at iteration 39 from
+102 to 129, with 33 of 48 designs still distinct and entropy at its 2.0 target.
 
 ### Results on `course`
 
@@ -152,11 +159,30 @@ hand-built long car scores 122.7 after the same adaptation, so the search, not
 the controller, is the bottleneck. More seeds are needed before the fixed
 Builder's lead is significant.
 
+### Distilling adapted copies: no benefit on `course`
+
+Reusing the adapted copies' experience looked promising, since each iteration
+throws away about 14 of them. A paired check (seed 0, 8 iterations, same
+pre-trained Controller, `runs/distill_check`) found nothing to reuse:
+
+| | Distillation | No distillation |
+| --- | --- | --- |
+| `screen_corr`, mean over iterations | 0.90 | 0.93 |
+| Probe score, last iteration | 7.4 | 13.2 |
+| Held-out best, iteration 8 | 39.1 | 39.8 |
+| Final fitness (success) | 38.7 (0%) | 41.0 (0%) |
+
+The median adaptation gain per iteration was between −1.7 and +1.1 fitness
+points, and the distillation loss stayed near 0.007: eight PPO updates barely
+change the copies, so the teachers act like the student. Screening already
+ranks designs almost as adaptation does (0.93), so a better shared Controller
+could not have helped the search much. On this task the search is limited by
+finding the rare bodies that pass, not by the Controller.
+
 ## Known limitations
 
 - Screening favours designs the current Controller already handles; three random promotions per
   iteration are the only counterweight.
-- Adapted Controller copies are discarded, so their experience is not reused.
 - One task per run. The Builder already receives a task one-hot, but nothing trains across tasks yet.
 - Spring stiffness and rest angle are fixed per kind rather than designed.
 - The Controller reads no history beyond its previous command.

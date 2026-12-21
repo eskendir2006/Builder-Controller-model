@@ -78,7 +78,8 @@ class TrainConfig:
     target_entropy: float = 2.0  # Builder entropy per step to hold; 0 keeps the bonus fixed
     builder_kl: float = 0.02  # Builder update early stop; 0 disables
     # Reuse of adaptation: distil adapted copies that beat the shared controller.
-    distill: bool = True
+    # Off by default: on `course` adaptation barely changes the copies (DESIGN.md).
+    distill: bool = False
     distill_every: int = 4  # keep every k-th step of the teachers' evaluation episodes
     distill_epochs: int = 2
     dim: int = 64
