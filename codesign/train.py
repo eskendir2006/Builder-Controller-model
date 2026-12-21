@@ -28,8 +28,8 @@ from .builder import (BuilderConfig, EntropyControl, construction_steps, sample_
                       update_builder)
 from .models import Builder, Controller, get_state
 from .morph import Design, mutate, random_design
-from .ppo import (PPOConfig, init_worker, job_collect, job_eval, job_finetune,
-                  merge_batches, ppo_update)
+from .ppo import (PPOConfig, distill_update, init_worker, job_collect, job_eval,
+                  job_finetune, merge_batches, ppo_update)
 from .sim import TASKS, SimConfig
 
 EVAL_SEED = 1_000_000_000  # training seeds are drawn below this
@@ -77,6 +77,10 @@ class TrainConfig:
     readapt_cached: bool = True  # fill free adaptation slots with the best cached designs
     target_entropy: float = 2.0  # Builder entropy per step to hold; 0 keeps the bonus fixed
     builder_kl: float = 0.02  # Builder update early stop; 0 disables
+    # Reuse of adaptation: distil adapted copies that beat the shared controller.
+    distill: bool = True
+    distill_every: int = 4  # keep every k-th step of the teachers' evaluation episodes
+    distill_epochs: int = 2
     dim: int = 64
     layers: int = 3
 
@@ -113,6 +117,15 @@ def builder_rewards(designs, est: dict, cell_counts: dict, cfg: TrainConfig):
         cell = d.descriptor()
         cell_counts[cell] = cell_counts.get(cell, 0) + 1
     return rewards, weights
+
+
+def rank_corr(a, b) -> float:
+    """Spearman rank correlation; nan with fewer than three pairs or no spread."""
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    if len(a) < 3 or np.all(a == a[0]) or np.all(b == b[0]):
+        return float("nan")
+    ra, rb = centered_ranks(a), centered_ranks(b)
+    return float(np.corrcoef(ra, rb)[0, 1])
 
 
 def centered_ranks(values) -> np.ndarray:
@@ -196,14 +209,18 @@ class Evaluator:
         return [scores for scores, _ in results]
 
     def adapt(self, state, designs, seed, n_updates=None, n_episodes=None,
-              seed_base=EVAL_SEED, return_state=False, count=True):
-        """Fine-tune a private controller copy per design, then score it."""
+              seed_base=EVAL_SEED, return_state=False, count=True, trace_every=0):
+        """Fine-tune a private controller copy per design, then score it.
+
+        With trace_every=k each result also carries a `trace` of every k-th
+        evaluation step with the adapted copy's actions, for distillation.
+        """
         cfg = self.cfg
         eval_seeds = [seed_base + s for s in range(n_episodes or cfg.eval_episodes)]
         futures = [self.pool.submit(
             job_finetune, state, self.model_cfg, d, cfg.task,
             n_updates or cfg.inner_updates, cfg.inner_envs, seed * 1000 + i, eval_seeds,
-            self.sim_cfg, self.ppo_cfg, return_state)
+            self.sim_cfg, self.ppo_cfg, return_state, trace_every)
             for i, d in enumerate(designs)]
         results = [f.result() for f in futures]
         if count:
@@ -346,7 +363,8 @@ def train(cfg: TrainConfig) -> dict:
             reeval = [e["design"] for e in stale[:cfg.n_reeval]]
             job_seed += 1
             adapted = promoted + reeval
-            results = ev.adapt(state, adapted, job_seed, seed_base=eval_base)
+            results = ev.adapt(state, adapted, job_seed, seed_base=eval_base,
+                               trace_every=cfg.distill_every if cfg.distill else 0)
             f1, raw = {}, {}
             for d, res in zip(adapted, results):
                 raw[d] = fitness(res["scores"], d, cfg)
@@ -374,6 +392,14 @@ def train(cfg: TrainConfig) -> dict:
             # Shared controller: generalist training on a mixture of designs.
             train_scores = [shared_update(training_mix(cfg, promoted, archive, rng))[0]
                             for _ in range(cfg.shared_updates)]
+            # Distil the adapted copies that beat the shared controller on their own
+            # design, so their experience is not thrown away with them.
+            teachers = [res["trace"] for d, res in zip(adapted, results)
+                        if "trace" in res and d in f0 and raw[d] > f0[d]]
+            distill_loss = float("nan")
+            if teachers:
+                trace = {k: np.concatenate([t[k] for t in teachers]) for k in teachers[0]}
+                distill_loss = distill_update(controller, ctrl_opt, trace, cfg.distill_epochs)
             probe = float(np.mean([s.mean() for s in ev.screen(get_state(controller), probes)]))
             t3 = time.time()
 
@@ -392,6 +418,8 @@ def train(cfg: TrainConfig) -> dict:
                 "archive_best": best["fitness"], "archive_cells": len(archive.cells),
                 "archive_best_design": repr(best["design"]),
                 "probe": probe, "shared_train": float(np.mean(train_scores)),
+                "screen_corr": rank_corr([f0[d] for d in promoted], [raw[d] for d in promoted]),
+                "teachers": len(teachers), "distill_loss": distill_loss,
                 "builder": builder_stats,
                 "secs": {"screen": t1 - t0, "adapt": t2 - t1, "shared": t3 - t2},
             }

@@ -168,6 +168,7 @@ def test_training_loop_end_to_end(tmp_path, builder):
     assert all(np.isfinite(r["archive_best"]) for r in rows)
     assert result["final"] and (tmp_path / builder / "final.pkl").exists()
     assert 0 < rows[0]["env_steps"] < rows[1]["env_steps"] == result["env_steps"]
+    assert all("screen_corr" in r and "teachers" in r for r in rows)
     assert "holdout_best" not in rows[0] and np.isfinite(rows[1]["holdout_best"])
 
 
@@ -291,3 +292,45 @@ def test_utility_shaped_builder_learns_rare_successes():
         return np.mean([f(d) for d in sample_designs(model, 0, 96)[0]])
 
     assert batch_mean("utility") > batch_mean("rank") + 20
+
+
+def test_rank_corr():
+    from codesign.train import rank_corr
+    assert rank_corr([1, 2, 3, 4], [10, 20, 30, 40]) == pytest.approx(1.0)
+    assert rank_corr([1, 2, 3, 4], [4, 3, 2, 1]) == pytest.approx(-1.0)
+    assert np.isnan(rank_corr([1, 2], [1, 2])) and np.isnan(rank_corr([1, 1, 1], [1, 2, 3]))
+
+
+def test_finetune_trace_and_distillation():
+    """A student distilled on an adapted teacher's trace acts like the teacher there."""
+    from codesign.models import get_state
+    from codesign.ppo import distill_update, job_finetune
+    torch.manual_seed(0)
+    teacher = Controller()
+    state = get_state(teacher)
+    cfg = SimConfig(max_steps=40)
+    out = job_finetune(state, (64, 3), car(), "locomote", 1, 2, 0, [0, 1], cfg, PPOConfig(),
+                       return_state=True, trace_every=4)
+    trace = out["trace"]
+    n = len(trace["obs"])
+    assert n == 2 * 10  # two 40-step episodes, every 4th step
+    assert trace["obs"].shape[1:] == (N_MAX, trace["obs"].shape[2])
+    assert trace["dist"].dtype == np.int8 and trace["act_mask"].sum() == 2 * n
+
+    adapted = Controller()
+    from codesign.models import set_state
+    set_state(adapted, out["state"])
+    student = Controller()
+
+    @torch.no_grad()
+    def gap():
+        mu, _ = student(torch.from_numpy(trace["obs"]), torch.from_numpy(trace["mask"]),
+                        torch.from_numpy(trace["dist"]).long())
+        m = torch.from_numpy(trace["act_mask"])
+        return float(((mu - torch.from_numpy(trace["act"]))[m] ** 2).mean())
+
+    before = gap()
+    opt = torch.optim.Adam(student.parameters(), lr=1e-3)
+    for _ in range(30):
+        distill_update(student, opt, trace, epochs=1)
+    assert gap() < 0.25 * before

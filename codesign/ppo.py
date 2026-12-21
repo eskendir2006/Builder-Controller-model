@@ -26,10 +26,12 @@ class PPOConfig:
 
 def run_episodes(model: Controller, episodes, sim_cfg: SimConfig,
                  deterministic: bool = False, record: bool = False,
-                 ppo: PPOConfig | None = None) -> dict:
+                 ppo: PPOConfig | None = None, trace_every: int = 0) -> dict:
     """Run `episodes` = [(design, task, seed), ...] in lockstep to completion.
 
     With record=True also returns a PPO batch with advantages and returns.
+    With trace_every=k also returns every k-th step's inputs and the action
+    taken, as targets for distillation (see `distill_update`).
     Hitting the step limit counts as termination (time left is observed).
     """
     sims = [Sim(d, task, seed, sim_cfg) for d, task, seed in episodes]
@@ -37,6 +39,7 @@ def run_episodes(model: Controller, episodes, sim_cfg: SimConfig,
     act_mask = torch.from_numpy(np.stack([s.act_mask for s in sims]))
     dist = torch.from_numpy(np.stack([s.design.tree_dist() for s in sims]))
     logs = [{"obs": [], "act": [], "logp": [], "val": [], "rew": []} for _ in sims]
+    trace = {"obs": [], "act": [], "mask": [], "act_mask": [], "dist": []}
 
     active = list(range(len(sims)))
     while active:
@@ -47,6 +50,12 @@ def run_episodes(model: Controller, episodes, sim_cfg: SimConfig,
         action = action.numpy()
         still = []
         for j, i in enumerate(active):
+            if trace_every and sims[i].t % trace_every == 0:
+                trace["obs"].append(obs[j])
+                trace["act"].append(action[j].astype(np.float32))
+                trace["mask"].append(mask[i].numpy())
+                trace["act_mask"].append(act_mask[i].numpy())
+                trace["dist"].append(dist[i].numpy().astype(np.int8))
             reward, done = sims[i].step(action[j])
             if record:
                 log = logs[i]
@@ -61,6 +70,8 @@ def run_episodes(model: Controller, episodes, sim_cfg: SimConfig,
 
     out = {
         "scores": np.array([s.score for s in sims]),
+        **({"trace": {k: np.stack(v) for k, v in trace.items()}}
+           if trace_every and trace["obs"] else {}),
         "success": np.array([s.success for s in sims]),
         "exploded": np.array([s.exploded for s in sims]),
         "steps": np.array([s.t for s in sims]),
@@ -88,6 +99,33 @@ def run_episodes(model: Controller, episodes, sim_cfg: SimConfig,
             parts["dist"].append(np.repeat(dist[i:i + 1].numpy().astype(np.int8), steps, 0))
         out["batch"] = {k: np.concatenate(v) for k, v in parts.items()}
     return out
+
+
+def distill_update(model: Controller, opt: torch.optim.Optimizer, trace: dict,
+                   epochs: int = 2, minibatch: int = 1024, max_grad_norm: float = 0.5) -> float:
+    """Pull the model's mean action towards a teacher's on the teacher's states.
+
+    Loss: squared error over actuated parts, averaged per actuated part.
+    Returns the loss of the last minibatch.
+    """
+    obs = torch.from_numpy(trace["obs"])
+    target = torch.from_numpy(trace["act"])
+    mask = torch.from_numpy(trace["mask"])
+    act_mask = torch.from_numpy(trace["act_mask"]).float()
+    dist = torch.from_numpy(trace["dist"]).long()
+    n, loss = len(obs), torch.tensor(0.0)
+    for _ in range(epochs):
+        perm = torch.randperm(n)
+        for start in range(0, n, minibatch):
+            i = perm[start:start + minibatch]
+            mu, _ = model(obs[i], mask[i], dist[i])
+            err = ((mu - target[i]) * act_mask[i]) ** 2
+            loss = err.sum() / act_mask[i].sum().clamp(min=1.0)
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
+            opt.step()
+    return float(loss.detach())
 
 
 def merge_batches(batches) -> dict:
@@ -166,7 +204,7 @@ def job_collect(state, model_cfg, episodes, sim_cfg, ppo_cfg, seed):
 
 
 def job_finetune(state, model_cfg, design, task, n_updates, n_envs, seed, eval_seeds,
-                 sim_cfg, ppo_cfg, return_state=False):
+                 sim_cfg, ppo_cfg, return_state=False, trace_every=0):
     """Adapt a private copy of the controller to one design, then score it.
 
     The copy is discarded afterwards, so a candidate's score never depends on
@@ -185,10 +223,12 @@ def job_finetune(state, model_cfg, design, task, n_updates, n_envs, seed, eval_s
         steps += int(res["steps"].sum())
         ppo_update(model, opt, res["batch"], ppo_cfg)
     res = run_episodes(model, [(design, task, s) for s in eval_seeds], sim_cfg,
-                       deterministic=True)
+                       deterministic=True, trace_every=trace_every)
     steps += int(res["steps"].sum())
     out = {"scores": res["scores"], "curve": curve, "steps": steps,
            "success": float(res["success"].mean()), "exploded": int(res["exploded"].sum())}
     if return_state:
         out["state"] = get_state(model)
+    if "trace" in res:
+        out["trace"] = res["trace"]
     return out
