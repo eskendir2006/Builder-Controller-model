@@ -97,12 +97,8 @@ After pre-training the Controller on random designs, each outer iteration:
    fine-tuned for 8 PPO updates on a private Controller copy in a worker process, then scored
    deterministically on 8 fixed seeds. Scores are cached for 10 iterations.
 4. **Builder update**: unadapted designs are credited their screening fitness plus the batch's
-   median adaptation gain. Unique designs are shaped into top-half utilities (below), plus a
-   novelty bonus `0.3 / sqrt(1 + proposals so far in the design's archive cell)`; each copy of a
-   design is weighted 1/copies. PPO with a KL early stop (0.02) and an entropy bonus that
-   adapts to hold about 2 nats per construction step. When a converged batch leaves free
-   adaptation slots, the best cached designs are adapted again on the iteration's new seeds
-   and their cached fitness becomes the running mean.
+   median adaptation gain; the better half of the 48 earn top-heavy rank weights in [−1, 1]; PPO with entropy bonus
+   0.02 plus an imitation term towards the six best archive designs.
 5. **Shared Controller**: 6 PPO updates on a mix of 50% adapted candidates, 30% archive elites,
    20% random designs.
 
@@ -157,3 +153,38 @@ Builder's lead is significant.
 - One task per run. The Builder already receives a task one-hot, but nothing trains across tasks yet.
 - Spring stiffness and rest angle are fixed per kind rather than designed.
 - The Controller reads no history beyond its previous command.
+
+## First experiment (hurdle task, one seed per method)
+
+Four 30-iteration runs from the same pre-trained Controller, 6 workers, about
+75 to 90 minutes each. "Final" is the best design re-adapted for 24 updates and
+scored on 32 seeds never used in the search.
+
+| Proposer | Final fitness of best design | Success | Mean fitness of proposals, last iteration |
+|---|---|---|---|
+| Builder, first version (plain ranks) | 162.0 | 100% | 30 |
+| Builder, fixed (top-heavy weights + elite imitation) | 153.5 | 100% | 111 |
+| Evolutionary (mutate archive elites) | 164.4 | 100% | 52 |
+| Random | 163.0 | 100% | 3 |
+
+What this shows:
+
+- **Every method finds the same answer**: a large driven wheel on the front slot plus a second
+  driven wheel. Random search found it too, so the hurdle task does not separate the methods on
+  best design. The search space (8 parts, 4 part types) is small enough to stumble on it.
+- **Best-design differences are within controller-training noise.** The identical design
+  (large front wheel, mid rear wheel) scored 164.4 in the evolutionary run and 146.6 in the fixed
+  Builder run. One seed per method cannot rank them.
+- **The first Builder collapsed.** It ended up proposing a single mid wheel (fitness 32, reaches the
+  hurdle and stops) 75% of the time and never proposed any archive design above 145. Plain rank
+  rewards flattened the gap between 32 and 160, and nothing tied it to the archive.
+- **The fix worked on what it targeted.** With top-heavy weights and imitation of the six best
+  archive designs, the Builder proposes two-wheel hurdle-clearing bodies about 70% of the time and
+  its mean proposal fitness reached 111, the highest of any method.
+- **The shared Controller did not become a generalist.** Its zero-shot score on eight fixed random
+  designs stayed between 5 and 14 in every run, so screening is weakly informative and adaptation
+  does most of the work.
+
+Next steps this points to: a task where the answer is not two wheels (taller hurdle, gap, or a
+wheel-free part budget), several seeds per method, and more shared-Controller training per
+iteration.
