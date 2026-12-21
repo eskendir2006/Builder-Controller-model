@@ -149,7 +149,7 @@ def plot(root: Path) -> Path:
     out = root / "compare.png"
     fig.savefig(out, dpi=130)
     plt.close(fig)
-    (root / "summary.md").write_text(summarize(groups) + "\n")
+    (root / "summary.md").write_text(summarize(groups) + "\n", encoding="utf-8")
     return out
 
 
