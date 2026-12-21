@@ -24,8 +24,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .builder import BuilderConfig, EntropyControl, sample_designs, update_builder
-from .builder import BuilderConfig, construction_steps, sample_designs, update_builder
+from .builder import (BuilderConfig, EntropyControl, construction_steps, sample_designs,
+                      update_builder)
 from .models import Builder, Controller, get_state
 from .morph import Design, mutate, random_design
 from .ppo import (PPOConfig, init_worker, job_collect, job_eval, job_finetune,
@@ -61,7 +61,6 @@ class TrainConfig:
     mix_candidates: float = 0.5
     mix_archive: float = 0.3
     cache_ttl: int = 10  # iterations an adapted score stays trusted
-    reward: str = "utility"  # utility (top-heavy) | rank
     n_imitate: int = 6  # archive elites the Builder is pulled towards (0 disables)
     final_top: int = 5
     final_updates: int = 24
@@ -114,29 +113,6 @@ def builder_rewards(designs, est: dict, cell_counts: dict, cfg: TrainConfig):
         cell = d.descriptor()
         cell_counts[cell] = cell_counts.get(cell, 0) + 1
     return rewards, weights
-
-
-def top_utilities(values) -> np.ndarray:
-    """NES fitness shaping: positive utility for the top half by rank, the same
-    small penalty for the rest, scaled so the best design gets 1.
-
-    Unlike centred ranks, the order among poor designs carries no signal, so a
-    small consistent difference between failures (such as part cost) cannot
-    outweigh the rare design that succeeds. Ties share their average utility.
-    """
-    values = np.asarray(values, dtype=np.float64)
-    n = len(values)
-    if n < 2 or np.all(values == values[0]):
-        return np.zeros(n, dtype=np.float32)
-    order = np.argsort(-values, kind="stable")
-    raw = np.maximum(0.0, np.log(n / 2 + 1) - np.log(np.arange(1, n + 1)))
-    raw = raw / raw.sum() - 1.0 / n
-    util = np.empty(n)
-    util[order] = raw
-    for v in np.unique(values):
-        tie = values == v
-        util[tie] = util[tie].mean()
-    return (util / util.max()).astype(np.float32)
 
 
 def centered_ranks(values) -> np.ndarray:
@@ -390,14 +366,10 @@ def train(cfg: TrainConfig) -> dict:
             builder_stats = {}
             if traj is not None:
                 rewards, weights = builder_rewards(designs, est, cell_counts, cfg)
-                builder_stats = update_builder(builder, builder_opt, traj, rewards, builder_cfg,
-                                               weights=weights, ent=entropy_ctl)
-                shape = top_utilities if cfg.reward == "utility" else centered_ranks
-                rewards = shape([est[d] for d in designs])
                 elites = [e["design"] for e in archive.elites()[:cfg.n_imitate]]
                 steps = construction_steps(elites, task_id) if elites else None
-                builder_stats = update_builder(builder, builder_opt, traj, rewards,
-                                               builder_cfg, steps)
+                builder_stats = update_builder(builder, builder_opt, traj, rewards, builder_cfg,
+                                               steps, weights=weights, ent=entropy_ctl)
 
             # Shared controller: generalist training on a mixture of designs.
             train_scores = [shared_update(training_mix(cfg, promoted, archive, rng))[0]

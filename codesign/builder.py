@@ -107,10 +107,11 @@ def construction_steps(designs, task_id: int) -> dict:
 
 
 def update_builder(model: Builder, opt: torch.optim.Optimizer, traj: dict,
-                   rewards: np.ndarray, cfg: BuilderConfig, weights=None,
-                   ent: EntropyControl | None = None) -> dict:
+                   rewards: np.ndarray, cfg: BuilderConfig, elites: dict | None = None,
+                   weights=None, ent: EntropyControl | None = None) -> dict:
     """PPO on whole construction episodes; the only reward is the final one.
 
+    elites: construction steps of designs to imitate (see `construction_steps`).
     weights: per-design loss weight, e.g. 1/copies so a design proposed ten
     times pulls no harder than one proposed once. ent: adaptive entropy bonus.
     """
@@ -120,9 +121,6 @@ def update_builder(model: Builder, opt: torch.optim.Optimizer, traj: dict,
                                                                           dtype=torch.float32)
     w = w[idx]
     w = w / w.sum()
-                   rewards: np.ndarray, cfg: BuilderConfig, elites: dict | None = None) -> dict:
-    """PPO on whole construction episodes; the only reward is the final one."""
-    ret = torch.as_tensor(rewards, dtype=torch.float32)[torch.from_numpy(traj["idx"])]
     feats = torch.from_numpy(traj["feats"])
     mask = torch.from_numpy(traj["mask"])
     dist = torch.from_numpy(traj["dist"])
@@ -147,10 +145,6 @@ def update_builder(model: Builder, opt: torch.optim.Optimizer, traj: dict,
         pg = -(w * torch.min(ratio * adv, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv)).sum()
         vf = 0.5 * (w * (value - ret).pow(2)).sum()
         loss = pg + cfg.vf_coef * vf - coef * (w * entropy).sum()
-        ratio = (logp - old_logp).exp()
-        pg = -torch.min(ratio * adv, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * adv).mean()
-        vf = 0.5 * (value - ret).pow(2).mean()
-        loss = pg + cfg.vf_coef * vf - cfg.ent_coef * entropy.mean()
         if elites is not None and cfg.bc_coef > 0:
             _, elite_logp, _, _ = model(
                 *(torch.from_numpy(elites[k]) for k in

@@ -95,10 +95,15 @@ After pre-training the Controller on random designs, each outer iteration:
 2. **Screen**: each unique design is scored zero-shot with the shared Controller (4 episodes).
 3. **Adapt**: the top 9 by screening, 3 random others, and the 2 stalest archive elites are each
    fine-tuned for 8 PPO updates on a private Controller copy in a worker process, then scored
-   deterministically on 8 fixed seeds. Scores are cached for 10 iterations.
+   deterministically on 8 seeds (new ones each iteration). Scores are cached for 10 iterations.
 4. **Builder update**: unadapted designs are credited their screening fitness plus the batch's
-   median adaptation gain; the better half of the 48 earn top-heavy rank weights in [−1, 1]; PPO with entropy bonus
-   0.02 plus an imitation term towards the six best archive designs.
+   median adaptation gain. Unique designs earn top-heavy rank weights in [−1, 1] (only the
+   better half gets credit), plus a novelty bonus `0.3 / sqrt(1 + proposals so far in the
+   design's archive cell)`; each copy of a design is weighted 1/copies. PPO with a KL early stop
+   (0.02), an entropy bonus that adapts to hold about 2 nats per construction step, and an
+   imitation term (weight 0.3) towards the six best archive designs. When a converged batch
+   leaves free adaptation slots, the best cached designs are adapted again on the iteration's
+   new seeds and their cached fitness becomes the running mean.
 5. **Shared Controller**: 6 PPO updates on a mix of 50% adapted candidates, 30% archive elites,
    20% random designs.
 
@@ -134,6 +139,8 @@ utilities remove the signal among poor designs. In that loop (3 seeds, 40
 iterations) the batch mean rose from 33 to 127 instead of staying at 30, and 12
 designs per batch stayed distinct instead of 3. Deduplication, novelty, the KL
 stop and the adaptive entropy bonus slow the remaining narrowing.
+The imitation term towards archive elites came from a separate branch and was
+merged after these measurements; the combined update has not been benchmarked.
 
 ### Results on `course`
 
