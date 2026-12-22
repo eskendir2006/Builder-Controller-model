@@ -167,3 +167,18 @@ def test_course_needs_more_than_a_simple_car():
     assert all(ok(hand["long car"], s) for s in range(3))
     assert not any(ok(hand["big car"], s) for s in range(3))  # too tall for the tunnel
     assert not any(ok(hand["small car"], s) for s in range(3))  # falls into the gap
+
+
+def test_demo_plays_episodes_and_saves_a_recording(tmp_path):
+    from codesign.demo import episodes, play
+    from codesign.models import Controller, get_state
+    import pickle
+    agent = {"label": "car", "task": "course", "dim": 32, "layers": 1, "design": car(),
+             "state": get_state(Controller(32, 1)), "final_fitness": 0.0, "final_success": 0.0}
+    frames, wins = episodes([agent, agent], n_episodes=2, first=0, speed=50, hold=1)
+    assert len(wins) == 2 and wins[0] == wins[1]  # same body and weights, same layouts
+    assert all(len(f[0]) == 2 for f in frames)
+    path = tmp_path / "a.pkl"
+    path.write_bytes(pickle.dumps(agent))
+    play([path], n_episodes=1, first=0, save=tmp_path / "d.gif", speed=50, fps=5)
+    assert (tmp_path / "d.gif").stat().st_size > 0

@@ -1,0 +1,40 @@
+{
+  "env_steps": 4907933,
+  "designs": [
+    {
+      "repr": "Design(wheel2@0.4, wheel0@0.5)",
+      "search_fitness": 38.42580977324202,
+      "final_fitness": 38.66484803021886,
+      "final_mean_score": 44.24070121505838,
+      "final_success": 0.0
+    },
+    {
+      "repr": "Design(wheel2@0.3, beam_motor0@0.1)",
+      "search_fitness": 32.8930597553577,
+      "final_fitness": 34.96744217422979,
+      "final_mean_score": 41.56912334289207,
+      "final_success": 0.0
+    },
+    {
+      "repr": "Design(wheel2@0.5, spring_stiff0@0.2, spring_soft2@2.1)",
+      "search_fitness": 30.793777858124912,
+      "final_fitness": 32.2614530064007,
+      "final_mean_score": 40.28484484935218,
+      "final_success": 0.0
+    },
+    {
+      "repr": "Design(wheel0@0.4)",
+      "search_fitness": 30.45552177871984,
+      "final_fitness": 29.649059954175115,
+      "final_mean_score": 32.85142169462482,
+      "final_success": 0.0
+    },
+    {
+      "repr": "Design(wheel2@0.0, beam_weld1@0.1)",
+      "search_fitness": 32.66404602769272,
+      "final_fitness": 29.24731798505659,
+      "final_mean_score": 36.77726981252316,
+      "final_success": 0.0
+    }
+  ]
+}

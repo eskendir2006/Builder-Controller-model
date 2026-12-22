@@ -1,12 +1,24 @@
-# codesign
+# codesign: learning a robot's body and its controller together
 
-Reinforcement learning that designs a 2D robot's body and its controller together.
-A Builder policy assembles robots from a chassis, wheels, beams, motor limbs and
-spring limbs; a shared Controller policy drives them in a Pymunk simulation.
-See [DESIGN.md](DESIGN.md) for the design and how it differs from the original spec,
-and [REPORT.md](REPORT.md) for the first experiment's results and recommended next steps.
+A **Builder** policy assembles a 2D robot from a chassis, wheels, beams, motor
+limbs and spring limbs; a **Controller** policy drives whatever body it is given
+through a Pymunk physics simulation. Both are trained with PPO. The headline task,
+`course`, is a gap followed by a low tunnel: big wheels cross the gap but do not
+fit under the tunnel, so the body has to be designed.
+
+| Read | For |
+| --- | --- |
+| [FINAL_REPORT.md](FINAL_REPORT.md) | the final report: problem, MDPs, algorithm, results, limitations, AI use, contributions |
+| [DEFENSE.md](DEFENSE.md) | demo runbook and likely questions |
+| [DESIGN.md](DESIGN.md) | full design notes and every experiment's findings |
+| [REPORT.md](REPORT.md) | the endterm report (hurdle task) |
+| [results/course](results/course) | saved results: logs, final scores, plot, trained agents, demo recordings |
+| [results/history.png](results/history.png) | every run of the project, from the first pilot to the final code (`python -m codesign.history`) |
+| [results/hurdle](results/hurdle), [results/distill](results/distill) | logs of the endterm hurdle runs and of the distillation check |
 
 ## Setup
+
+Python 3.12, CPU only.
 
 ```
 python -m venv .venv
@@ -14,59 +26,84 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-## Run
+On macOS or Linux use `.venv/bin/python` instead of `.venv\Scripts\python` in
+every command.
+
+## Demo: watch a trained agent
 
 ```
-.venv\Scripts\python -m pytest                       # about 2 minutes
-.venv\Scripts\python -m codesign.train --task hurdle --builder ppo --out runs/hurdle_ppo
-.venv\Scripts\python -m codesign.train --task hurdle --builder random --out runs/hurdle_random
-.venv\Scripts\python -m codesign.train --task hurdle --builder evo --out runs/hurdle_evo
+.venv\Scripts\python -m codesign.demo play results/course/agents/ppo-final.pkl --vs results/course/agents/evo.pkl
 ```
 
-Tasks are `locomote`, `push`, `hurdle`, `gap`, `tunnel`, `stairs` and `course`
-(a gap followed by a low tunnel). Every field of `TrainConfig` in
-`codesign/train.py` is a command-line flag; booleans take `true` / `false`. With
-the defaults on a 16-core CPU an outer iteration takes a few minutes.
+A window shows the learned agent (top) and the best body evolutionary search
+found (bottom) on the same course layouts, from seeds never used for training or
+scoring. An episode succeeds when the chassis stays in the yellow goal zone for
+0.5 s; the text under each panel says how each episode ended and keeps a
+success count. Useful options: `--episodes 5`, `--first 5` (start at demo seed
+5), `--speed 4` (faster), `--save demo.gif` (record instead of showing). Other
+agents in `results/course/agents`: `ppo.pkl` (fixed Builder without imitation),
+`random.pkl` (best of random search) and `ppo-old.pkl` (Builder before the
+collapse fix).
 
-Each run writes `log.jsonl` (one row per iteration, with `env_steps` and, every
-`holdout_every` iterations, a held-out score of the archive's top designs),
-`archive.pkl` (best design per cell), `ckpt.pt`, and at the end `final.json` /
-`final.pkl` (top designs re-scored on unseen seeds, with their adapted controllers).
+Backup recordings: `results/course/demo/demo_seeds_0-4.gif` and
+`demo_seeds_5-9.gif`, the first ten demo seeds in order (not picked). The
+learned agent's success rate on 32 held-out seeds is 84%.
 
-## Check a task, compare methods
+## Tests
 
 ```
-.venv\Scripts\python -m codesign.calibrate --tasks gap tunnel course
-.venv\Scripts\python -m codesign.compare run --task course --seeds 0 1 2 --out runs/course
+.venv\Scripts\python -m pytest          # 45 tests, about 5 minutes
+```
+
+## Reproduce the results
+
+The comparison in the report (3 methods x 3 seeds, 20 iterations each; about 2
+hours per run with 4 workers, runs can go in parallel if memory allows):
+
+```
+.venv\Scripts\python -m codesign.compare run --task course --seeds 0 1 2 --out runs/course --workers 4 --n_outer 20 --holdout_every 4
 .venv\Scripts\python -m codesign.compare plot runs/course
 ```
 
-`calibrate` scores hand-built and random bodies with a scripted controller: a
-task tests design only if some hand-built body succeeds and few random ones do.
-`compare run` trains every proposer on every seed (restartable; finished runs
-are skipped), and `compare plot` draws held-out fitness against simulated steps
-with 95% intervals over seeds, plus `summary.md`. Pass `--max_env_steps` to give
-every run the same simulation budget.
+`compare run` trains every method on every seed from a shared pre-trained
+controller per seed, skips runs that already finished, and `compare plot` writes
+`compare.png` and `summary.md` (mean and 95% interval over seeds). To redraw the
+saved results: `python -m codesign.compare plot results/course`.
 
-## Look at results
+One training run, any task (`locomote`, `push`, `hurdle`, `gap`, `tunnel`,
+`stairs`, `course`) and proposer (`ppo`, `random`, `evo`):
 
 ```
-.venv\Scripts\python -m codesign.render gallery runs/hurdle_ppo
-.venv\Scripts\python -m codesign.render curves runs/hurdle_ppo runs/hurdle_random runs/hurdle_evo --out runs/curves.png
-.venv\Scripts\python -m codesign.render replay runs/hurdle_ppo --rank 0
+.venv\Scripts\python -m codesign.train --task course --builder ppo --seed 0 --out runs/course_ppo
 ```
 
-## Layout
+Every field of `TrainConfig` in `codesign/train.py` is a flag; booleans take
+`true` / `false`. A run writes `config.json`, `log.jsonl` (one row per iteration,
+with simulated steps and periodic held-out scores), `archive.pkl`, `ckpt.pt`,
+and at the end `final.json` / `final.pkl` (top bodies re-scored on 32 unseen
+seeds, with their adapted controllers).
+
+Other tools:
+
+```
+.venv\Scripts\python -m codesign.calibrate --tasks gap tunnel course   # does a task need design?
+.venv\Scripts\python -m codesign.render gallery runs/course_ppo         # best body per archive cell
+.venv\Scripts\python -m codesign.render replay runs/course_ppo --rank 0 # GIF of a final body
+```
+
+## Code
 
 | File | Contents |
 |---|---|
 | `codesign/morph.py` | design trees, part geometry, legality mask, random designs, mutation |
 | `codesign/terrain.py` | floor, pit and ceiling layout of each task |
-| `codesign/sim.py` | Pymunk world, tasks, observations, rewards, score |
+| `codesign/sim.py` | Pymunk world, observations, rewards, termination, score |
 | `codesign/models.py` | graph transformer encoder, Controller, autoregressive Builder |
-| `codesign/ppo.py` | rollouts, Controller PPO, worker jobs |
+| `codesign/ppo.py` | rollouts, Controller PPO, distillation, worker jobs |
 | `codesign/builder.py` | design sampling and Builder PPO |
 | `codesign/train.py` | the bilevel loop, archive, baselines |
-| `codesign/render.py` | gallery, learning curves, replay GIF |
-| `codesign/calibrate.py` | does a task need design? hand-built vs random bodies |
 | `codesign/compare.py` | methods x seeds grid, plots with confidence intervals |
+| `codesign/calibrate.py` | hand-built vs random bodies under a scripted controller |
+| `codesign/demo.py` | live demo and agent export |
+| `codesign/history.py` | the project-history figure |
+| `codesign/render.py` | gallery, learning curves, replay GIF |

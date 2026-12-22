@@ -1,0 +1,21 @@
+{
+  "design": "Design(beam_weld2@0.0, wheel1@1.0, beam_weld2@0.1, wheel1@3.0)",
+  "protocol": "24 updates from each seed's pre-trained controller, 32 final seeds",
+  "seeds": {
+    "0": {
+      "final_fitness": 103.98638888910645,
+      "final_mean_score": 138.4402596506203,
+      "final_success": 0.78125
+    },
+    "1": {
+      "final_fitness": 103.29055464711959,
+      "final_mean_score": 138.01318591845217,
+      "final_success": 0.78125
+    },
+    "2": {
+      "final_fitness": 104.20204154477715,
+      "final_mean_score": 137.9582527570048,
+      "final_success": 0.78125
+    }
+  }
+}
