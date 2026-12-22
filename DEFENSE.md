@@ -5,8 +5,7 @@ separately). Report: [FINAL_REPORT.md](FINAL_REPORT.md).
 
 ## Before the defense
 
-1. Fill in team names on the cover, the contributions slide and section 9 of the report;
-   confirm or edit the AI-use statement (report section 8).
+1. Confirm or edit the AI-use statement (report section 8).
 2. On the presenting laptop, from the repository root:
    ```
    .venv\Scripts\python -m pytest -q tests/test_sim.py

@@ -1,6 +1,6 @@
 # Co-designing a robot's body and its controller with reinforcement learning
 
-Final report, December 2026. Team: *[names]*. Code, results and running
+Final report, December 2026. Team: Yeskendir Ussibaliyev. Code, results and running
 instructions: [README.md](README.md). The endterm report is [REPORT.md](REPORT.md).
 
 ## 1. Problem, and why reinforcement learning
@@ -189,7 +189,4 @@ here against the saved logs in `results/`.
 
 ## 9. Contributions
 
-| Member | Contribution |
-| --- | --- |
-| *[name]* | *[what they did]* |
-| *[name]* | *[what they did]* |
+Yeskendir Ussibaliyev
