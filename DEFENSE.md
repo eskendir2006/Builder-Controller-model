@@ -5,14 +5,13 @@ separately). Report: [FINAL_REPORT.md](FINAL_REPORT.md).
 
 ## Before the defense
 
-1. Confirm or edit the AI-use statement (report section 8).
-2. On the presenting laptop, from the repository root:
+1. On the presenting laptop, from the repository root:
    ```
    .venv\Scripts\python -m pytest -q tests/test_sim.py
    .venv\Scripts\python -m codesign.demo play results/course/agents/ppo-final.pkl --vs results/course/agents/evo.pkl --episodes 1
    ```
    The first checks that the install works (under a minute); the second should open a window.
-3. Have the backup recordings open in a browser tab:
+2. Have the backup recordings open in a browser tab:
    `results/course/demo/demo_seeds_0-4.gif` and `demo_seeds_5-9.gif` (first ten seeds, in order).
 
 ## Live demo (2 minutes)

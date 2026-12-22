@@ -180,7 +180,7 @@ search ever found bodies that pass, and one final-code run beat the long car.
 
 ## 8. AI-use statement
 
-*Draft for the team to confirm or edit.* We used Claude Code (Anthropic) as a
+We used Claude Code (Anthropic) as a
 programming assistant throughout: it wrote most of the code, tests and
 experiment scripts to our specifications, ran the experiments, and drafted this
 report and the slides. We chose the project and its direction, reviewed the
