@@ -106,7 +106,7 @@ finding the right body is the bottleneck; once found, the controller learns to d
 
 ## Which code produced the numbers
 
-`ppo-final` (results/course/ppo-final_s*) is the final code on `main` (commit a3ffad1),
+`ppo-final` (results/course/ppo-final_s*) is the final code on `main` (commit 629f7bb),
 with the imitation term. The other course runs ran before it was merged: `ppo-fixed`
 is the Builder with top-half utilities, deduplication, novelty, KL stop and entropy
 floor, but no imitation (its `config.json` has no `n_imitate`). All runs of one seed

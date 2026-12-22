@@ -5,7 +5,7 @@ Each method ran 20 outer iterations on seeds 0, 1 and 2, with 4 worker processes
 a held-out check every 4 iterations, and the same pre-trained controller per
 seed. `ppo` is the Builder before the collapse fix; `ppo-fixed` is the fixed Builder
 without the imitation term; `ppo-final` is the final code on `main`, with it
-(commit a3ffad1). Each folder holds the run's `config.json`, `log.jsonl` and
+(commit 629f7bb). Each folder holds the run's `config.json`, `log.jsonl` and
 `final.json` (checkpoints are not kept). Redraw with
 `python -m codesign.compare plot results/course`.
 
